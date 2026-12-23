@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate release notes that reference the project's locked packages."""
+"""Generate short release notes referencing the main bundled packages."""
 
 import json
 import re
@@ -9,9 +9,52 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Main packages shown in release notes. Keep this list short; add a package only
+# when it is part of the engine or desktop runtime users care about.
+NODE_PACKAGES = (
+    "electron",
+    "electron-builder",
+    "react",
+    "react-dom",
+    "vite",
+    "typescript",
+    "tailwindcss",
+    "radix-ui",
+)
+
 
 def package_name(spec: str) -> str:
     return re.split(r"[\[<>=!~ ]", spec, maxsplit=1)[0].strip()
+
+
+def app_version() -> str:
+    manifest = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+    version = str(manifest.get("version", "")).strip()
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    python_version = str(pyproject.get("project", {}).get("version", "")).strip()
+    lock = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))
+    npm_lock_version = str(lock.get("version", "")).strip()
+    npm_root_version = str(lock.get("packages", {}).get("", {}).get("version", "")).strip()
+    uv_lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    uv_version = next(
+        (
+            str(item.get("version", "")).strip()
+            for item in uv_lock.get("package", [])
+            if item.get("name") == "dotrys"
+        ),
+        "",
+    )
+    versions = {
+        "package.json": version,
+        "pyproject.toml": python_version,
+        "package-lock.json": npm_lock_version,
+        'package-lock.json packages[""]': npm_root_version,
+        "uv.lock": uv_version,
+    }
+    if not version or any(value != version for value in versions.values()):
+        details = ", ".join(f"{path}={value or 'missing'}" for path, value in versions.items())
+        raise SystemExit(f"App versions do not match: {details}")
+    return version
 
 
 def python_packages() -> list[tuple[str, str]]:
@@ -26,67 +69,51 @@ def python_packages() -> list[tuple[str, str]]:
 
 
 def node_packages() -> list[tuple[str, str]]:
-    manifest = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
-    names: list[str] = []
-    for group in ("dependencies", "devDependencies"):
-        for name in manifest.get(group, {}):
-            if name not in names:
-                names.append(name)
     lock = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))
     packages = lock.get("packages", {})
-    versions = {}
-    for name in names:
-        versions[name] = packages.get(f"node_modules/{name}", {}).get("version", "")
-    return [(name, versions.get(name, "")) for name in names]
+    result = []
+    for name in NODE_PACKAGES:
+        version = packages.get(f"node_modules/{name}", {}).get("version", "")
+        if version:
+            result.append((name, version))
+    return result
+
+
+def format_packages(packages: list[tuple[str, str]]) -> str:
+    return " · ".join(f"`{name}` {version}" if version else f"`{name}`" for name, version in packages)
 
 
 def render(tag: str) -> str:
+    version = app_version()
+    label = tag or f"v{version}"
+    if label.startswith("v") and label != f"v{version}":
+        raise SystemExit(f"Release tag {label} does not match app version v{version}")
     lines = [
-        f"# Dotrys {tag}",
+        f"# Dotrys {label}",
         "",
-        "Standalone desktop builds for Arch Linux (pacman), Debian/Ubuntu (deb), "
-        "Fedora/RHEL (rpm), AppImage, Windows (NSIS installer), and macOS (DMG/ZIP, "
-        "x64 and arm64). The Python engine is bundled into each app, so Python is "
-        "not required on the destination machine.",
+        "Standalone desktop builds for Arch Linux (pacman + AppImage), "
+        "Debian/Ubuntu (deb), Fedora/RHEL (rpm), Windows (NSIS installer), and "
+        "macOS (DMG/ZIP, x64 and arm64). The Python engine is bundled, so Python "
+        "is not required on the destination machine.",
         "",
-        "## Bundled and build packages",
+        f"**Engine:** {format_packages(python_packages())}",
         "",
-        "### Python engine",
+        f"**Desktop:** {format_packages(node_packages())}",
         "",
-        "| Package | Locked version |",
-        "| --- | --- |",
-    ]
-    for name, version in python_packages():
-        lines.append(f"| `{name}` | {version or 'declared in pyproject.toml'} |")
-    lines += [
+        "FFmpeg and a Node.js/Deno runtime remain optional external tools for "
+        "merging, MP3 extraction and some extractors.",
         "",
-        "### Desktop and renderer",
+        "## Install",
         "",
-        "| Package | Locked version |",
-        "| --- | --- |",
-    ]
-    for name, version in node_packages():
-        lines.append(f"| `{name}` | {version or 'declared in package.json'} |")
-    lines += [
-        "",
-        "FFmpeg and a Node.js/Deno JavaScript runtime are optional external tools "
-        "used by yt-dlp for merging, MP3 extraction, and some extractors. The app "
-        "detects them on PATH and shows their status in Settings → Engine health.",
-        "",
-        "## Install notes",
-        "",
-        "- **Arch Linux:** `sudo pacman -U Dotrys-*.pacman`",
+        "- **Arch:** `sudo pacman -U Dotrys-*.pacman` (or run the `.AppImage`)",
         "- **Debian/Ubuntu:** `sudo apt install ./Dotrys-*.deb`",
         "- **Fedora/RHEL:** `sudo dnf install ./Dotrys-*.rpm`",
-        "- **Linux portable:** make the `.AppImage` executable and run it.",
-        "- **Windows:** run the NSIS installer. A desktop shortcut is created on "
-        "install and also ensured on the app's first run.",
-        "- **macOS:** open the `.dmg`, drag Dotrys to Applications. Builds are "
-        "ad-hoc signed; right-click → Open on first launch if Gatekeeper warns.",
+        "- **Windows:** run the `.exe` installer; the desktop shortcut is created on first run",
+        "- **macOS:** drag Dotrys from the `.dmg` to Applications (ad-hoc signed)",
         "",
     ]
     return "\n".join(lines)
 
 
 if __name__ == "__main__":
-    print(render(sys.argv[1] if len(sys.argv) > 1 else "latest"), end="")
+    print(render(sys.argv[1] if len(sys.argv) > 1 else ""), end="")
