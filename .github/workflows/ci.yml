@@ -1,0 +1,49 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install FFmpeg and xvfb
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb
+      - name: Install renderer dependencies
+        run: npm ci --ignore-scripts
+      - name: Install Electron binary
+        run: node node_modules/electron/install.js
+      - name: Lint renderer
+        run: npm run lint
+      - name: Build renderer
+        run: npm run build
+      - name: Sync Python dependencies
+        run: uv sync --locked --extra dev
+      - name: Lint Python
+        run: uv run ruff check .
+      - name: Test backend and API
+        run: uv run pytest --cov=dotrys --cov-report=term-missing
+      - name: Install Chromium
+        run: uv run playwright install --with-deps chromium
+      - name: Browser journeys
+        run: uv run pytest tests/browser_smoke.py -v
+      - name: Electron smoke
+        run: npm run electron:smoke
+      - name: Build Python distribution
+        run: uv build
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: test-results/

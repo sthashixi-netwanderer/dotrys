@@ -1,0 +1,15 @@
+services:
+  dotrys:
+    build: .
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - dotrys-data:/data
+      - dotrys-downloads:/downloads
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  dotrys-data:
+  dotrys-downloads:

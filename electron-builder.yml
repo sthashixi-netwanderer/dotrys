@@ -1,0 +1,92 @@
+appId: com.dotrys.app
+productName: Dotrys
+artifactName: "${productName}-${version}-${os}-${arch}.${ext}"
+copyright: Copyright © 2026 Dotrys contributors
+
+directories:
+  output: release
+  buildResources: packaging
+
+files:
+  - electron/**/*
+  - package.json
+
+extraResources:
+  - from: build/backend/dotrys-engine
+    to: backend
+
+asar: true
+npmRebuild: false
+
+linux:
+  executableName: dotrys
+  maintainer: Dotrys contributors <noreply@github.com>
+  syncDesktopName: true
+  icon: icons
+  category: AudioVideo
+  synopsis: Local-first video and file download manager
+  description: >-
+    Dotrys is a local-first video downloader and resumable file download manager
+    powered by yt-dlp, with a loopback-only FastAPI engine and an Electron desktop UI.
+  desktop:
+    entry:
+      StartupWMClass: Dotrys
+      Categories: AudioVideo;Utility;Network;
+  target:
+    - target: AppImage
+      arch: [x64]
+    - target: deb
+      arch: [x64]
+    - target: rpm
+      arch: [x64]
+    - target: pacman
+      arch: [x64]
+
+deb:
+  packageName: dotrys
+
+rpm:
+  packageName: dotrys
+
+pacman:
+  packageName: dotrys
+  depends:
+    - alsa-lib
+    - c-ares
+    - cups
+    - gtk3
+    - libdrm
+    - libnotify
+    - libsecret
+    - libxcomposite
+    - libxdamage
+    - libxrandr
+    - libxss
+    - libxtst
+    - mesa
+    - nss
+    - pango
+    - xdg-utils
+
+mac:
+  icon: icon.icns
+  category: public.app-category.utilities
+  identity: "-"
+  hardenedRuntime: false
+  target:
+    - target: dmg
+    - target: zip
+
+win:
+  icon: icon.ico
+  target:
+    - target: nsis
+      arch: [x64]
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Dotrys

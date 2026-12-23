@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dotrys"
+version = "0.1.0"
+description = "A local-first video downloader and resilient file download manager"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.34,<1",
+  "httpx>=0.28,<1",
+  "yt-dlp[default]>=2026.3.17",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "pytest-cov>=6,<8", "ruff>=0.11", "playwright>=1.50", "httpx2>=2"]
+discover = ["playwright>=1.50"]
+build = ["pyinstaller>=6.10,<7"]
+
+[project.scripts]
+dotrys = "dotrys.__main__:main"
+
+[tool.hatch.build]
+# Vite output is generated and git-ignored, but must ship inside the Python wheel.
+artifacts = ["dotrys/webui"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["dotrys"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+exclude = ["build", "dist", "release", "dotrys/webui", ".venv", "node_modules", "test-results"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "UP"]

@@ -1,0 +1,14 @@
+.git
+.venv
+node_modules
+.pytest_cache
+.ruff_cache
+__pycache__
+test-results
+downloads
+.dotrys
+.code-review-graph
+.superpowers
+dist
+dotrys/webui
+.coverage

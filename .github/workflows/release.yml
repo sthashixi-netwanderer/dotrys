@@ -1,0 +1,131 @@
+name: Build desktop apps
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-latest
+            platform: linux
+            arch: x64
+          - name: windows-x64
+            os: windows-latest
+            platform: win
+            arch: x64
+          - name: macos-x64
+            os: macos-15-intel
+            platform: mac
+            arch: x64
+          - name: macos-arm64
+            os: macos-15
+            platform: mac
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install Linux packaging tools
+        if: matrix.platform == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libcrypt1 rpm libarchive-tools
+
+      - name: Install renderer dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build renderer
+        run: npm run build
+
+      - name: Build standalone Python engine
+        shell: bash
+        run: |
+          uv sync --locked --extra build
+          uv run pyinstaller --noconfirm --clean \
+            --distpath build/backend \
+            --workpath build/pyinstaller \
+            packaging/dotrys-backend.spec
+
+      - name: Package desktop app
+        shell: bash
+        run: |
+          if [ "${{ matrix.platform }}" = "linux" ]; then
+            npx electron-builder --linux AppImage deb rpm pacman --x64 --publish never
+          elif [ "${{ matrix.platform }}" = "win" ]; then
+            npx electron-builder --win --x64 --publish never
+          else
+            npx electron-builder --mac --${{ matrix.arch }} --publish never
+          fi
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotrys-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            release/*.AppImage
+            release/*.deb
+            release/*.rpm
+            release/*.pacman
+            release/*.exe
+            release/*.dmg
+            release/*.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate release notes with package references
+        run: |
+          python3 scripts/release_notes.py "${GITHUB_REF_NAME}" > release-notes.md
+          cp release-notes.md artifacts/PACKAGE-REFERENCES.md
+
+      - name: Verify release files
+        run: ls -lh artifacts
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --title "Dotrys $GITHUB_REF_NAME" --notes-file release-notes.md
+            gh release upload "$GITHUB_REF_NAME" artifacts/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" artifacts/* \
+              --title "Dotrys $GITHUB_REF_NAME" \
+              --notes-file release-notes.md \
+              --verify-tag
+          fi
