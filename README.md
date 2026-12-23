@@ -8,6 +8,8 @@ Python service. It also runs as a plain browser dashboard when you don't need th
 desktop shell. No hosted account, tracking scripts, external fonts, or cloud
 database.
 
+![Dotrys desktop interface](docs/screenshots/app.png)
+
 ## Standalone builds
 
 GitHub Releases include standalone desktop apps with the Python engine bundled
