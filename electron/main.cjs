@@ -15,7 +15,10 @@ const smokeOutput = smokeOutputArg
   ? path.resolve(smokeOutputArg.split("=")[1])
   : path.join(testRoot, "electron-smoke.png")
 const devServerUrl = process.env.VITE_DEV_SERVER_URL
-if (smokeTest) app.setPath("userData", path.join(testRoot, "electron-userdata"))
+if (smokeTest) {
+  app.disableHardwareAcceleration()
+  app.setPath("userData", path.join(testRoot, "electron-userdata"))
+}
 
 let backendProcess = null
 let mainWindow = null

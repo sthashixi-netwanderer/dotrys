@@ -227,6 +227,37 @@ def test_long_filename_stays_inside_download_row(live_app, http_source, browser_
     assert not errors, errors
 
 
+def test_long_download_title_stays_inside_confirm_dialog(live_app, http_source, browser_page):
+    base, _config = live_app
+    page, errors = browser_page
+    dashboard = Dashboard(page)
+    long_url = f"{http_source['url']}/missing?token={'aB3dE5gH7jK9mN1pQ' * 12}"
+    page.goto(base)
+    expect(page.get_by_text("Local engine connected", exact=True).first).to_be_visible()
+    dashboard.new_download(long_url)
+    row = page.locator("[data-job-id]").first
+    expect(row.get_by_role("button", name="Retry download")).to_be_visible(timeout=15000)
+    row.get_by_role("button", name="More download actions").click()
+    page.get_by_role("menuitem", name=re.compile("Remove from history")).click()
+    confirm = page.get_by_role("alertdialog", name=re.compile("Remove this download from history"))
+    expect(confirm).to_be_visible()
+    title = confirm.get_by_text(long_url, exact=True)
+    expect(title).to_be_visible()
+    dialog_box, title_box = confirm.bounding_box(), title.bounding_box()
+    assert dialog_box and title_box
+    for name in ("Keep it", "Remove from history"):
+        button_box = confirm.get_by_role("button", name=name, exact=True).bounding_box()
+        assert button_box
+        assert button_box["x"] >= dialog_box["x"] - 1
+        assert button_box["x"] + button_box["width"] <= dialog_box["x"] + dialog_box["width"] + 1
+    assert title_box["x"] >= dialog_box["x"] - 1
+    assert title_box["x"] + title_box["width"] <= dialog_box["x"] + dialog_box["width"] + 1
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path="test-results/confirm-dialog-long-title.png")
+    page.keyboard.press("Escape")
+    assert not errors, errors
+
+
 def test_update_prompt_in_titlebar_and_settings(live_app, browser_page):
     base, _config = live_app
     page, errors = browser_page
