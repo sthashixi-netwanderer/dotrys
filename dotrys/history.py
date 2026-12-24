@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .identity import keys_from_ytdlp_archive_line
 
-COLLECTION_FOLDER = re.compile(r" \[(\d{8})\]$")
+COLLECTION_FOLDER = re.compile(r" \[([A-Za-z0-9_-]{8})\]$")
 MAX_ARCHIVE_BYTES = 1024 * 1024
 MAX_ARCHIVE_LINES = 5000
 

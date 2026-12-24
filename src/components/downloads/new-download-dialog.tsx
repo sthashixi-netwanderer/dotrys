@@ -24,7 +24,17 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
-import { MODE_OPTIONS, PRIORITY_OPTIONS, QUALITY_OPTIONS } from "@/lib/brand"
+import {
+  COLLECTION_COPY,
+  MODE_OPTIONS,
+  PRIORITY_OPTIONS,
+  QUALITY_OPTIONS,
+  collectionIdOf,
+  collectionKindFor,
+  isShortDramaUrl,
+  isYouTubePlaylistUrl,
+  looksLikePlaylistUrl,
+} from "@/lib/brand"
 import { formatBytes, formatMediaDuration, kibPerSecondToBytes } from "@/lib/format"
 import type { DownloadMode, JobRequest, ProbeInfo, Quality } from "@/lib/types"
 
@@ -35,7 +45,7 @@ interface NewDownloadDialogProps {
 }
 
 const MAX_URLS = 50
-const SHORTDRAMA_URL = /tiktok\.com\/shortdrama\//i
+const MAX_COLLECTION_ITEMS = 200
 
 function splitUrls(value: string): string[] {
   return value
@@ -49,7 +59,7 @@ export function NewDownloadDialog({ open, onOpenChange, initialUrl = "" }: NewDo
   const [urls, setUrls] = React.useState(initialUrl)
   const [mode, setMode] = React.useState<DownloadMode>("auto")
   const [quality, setQuality] = React.useState<Quality>("best")
-  const [playlist, setPlaylist] = React.useState(false)
+  const [playlistOverride, setPlaylistOverride] = React.useState<boolean | null>(null)
   const [subtitles, setSubtitles] = React.useState(false)
   const [filename, setFilename] = React.useState("")
   const [rate, setRate] = React.useState("")
@@ -58,19 +68,33 @@ export function NewDownloadDialog({ open, onOpenChange, initialUrl = "" }: NewDo
   const [advanced, setAdvanced] = React.useState(false)
   const [probing, setProbing] = React.useState(false)
   const [probeInfo, setProbeInfo] = React.useState<ProbeInfo | null>(null)
-  const [selectedEpisodes, setSelectedEpisodes] = React.useState<Set<string>>(new Set())
+  const [selectedEntries, setSelectedEntries] = React.useState<Set<string>>(new Set())
   const [error, setError] = React.useState<string | null>(null)
   const [submitting, setSubmitting] = React.useState(false)
   const autoProbed = React.useRef(new Set<string>())
+  const probeSequence = React.useRef(0)
 
   const selectedMode = MODE_OPTIONS.find((option) => option.value === mode) ?? MODE_OPTIONS[0]
+  const pastedUrls = splitUrls(urls)
+  const firstUrl = pastedUrls[0]
+  const detectedPlaylist = pastedUrls.some(looksLikePlaylistUrl)
+  const detectedYoutubePlaylist = pastedUrls.some(isYouTubePlaylistUrl)
+  const playlist = playlistOverride ?? detectedPlaylist
   const collection = probeInfo?.collection
-  const allEpisodesSelected = Boolean(
-    collection?.entries.length && collection.entries.every((entry) => selectedEpisodes.has(entry.url))
+  const collectionId = collectionIdOf(collection)
+  const collectionKind = collection
+    ? collectionKindFor(collectionId, collection.kind)
+    : "tiktok-shortdrama"
+  const collectionCopy = COLLECTION_COPY[collectionKind]
+  const collectionItemTitle =
+    collectionCopy.item[0].toUpperCase() + collectionCopy.item.slice(1)
+  const allEntriesSelected = Boolean(
+    collection?.entries.length && collection.entries.every((entry) => selectedEntries.has(entry.url))
   )
-  const firstUrl = splitUrls(urls)[0] ?? ""
-  const looksLikePlaylist =
-    !collection && /[?&]list=|\/playlist(?:\/|\?|$)|\/sets\/|\/album\//i.test(firstUrl)
+  const autoProbeUrl =
+    firstUrl && (isShortDramaUrl(firstUrl) || (playlist && isYouTubePlaylistUrl(firstUrl)))
+      ? firstUrl
+      : null
 
   const inspect = React.useCallback(async (source?: string) => {
     const url = source ?? splitUrls(urls)[0]
@@ -78,30 +102,49 @@ export function NewDownloadDialog({ open, onOpenChange, initialUrl = "" }: NewDo
       setError("Paste a link first.")
       return
     }
+    const sequence = ++probeSequence.current
+    autoProbed.current.add(url)
     setProbing(true)
     setProbeInfo(null)
-    setSelectedEpisodes(new Set())
+    setSelectedEntries(new Set())
     setError(null)
     try {
       const info = await probe(url, mode, playlist)
+      if (sequence !== probeSequence.current) return
       setProbeInfo(info)
-      setSelectedEpisodes(new Set(info.collection?.entries.map((entry) => entry.url) ?? []))
+      setSelectedEntries(new Set(info.collection?.entries.map((entry) => entry.url) ?? []))
     } catch (cause) {
+      if (sequence !== probeSequence.current) return
       setError(cause instanceof Error ? cause.message : "Could not inspect this link.")
     } finally {
-      setProbing(false)
+      if (sequence === probeSequence.current) setProbing(false)
     }
   }, [mode, playlist, probe, urls])
 
   React.useEffect(() => {
-    const first = splitUrls(urls)[0]
-    if (!first || !SHORTDRAMA_URL.test(first) || autoProbed.current.has(first)) return
+    if (!autoProbeUrl || autoProbed.current.has(autoProbeUrl)) return
     const timer = window.setTimeout(() => {
-      autoProbed.current.add(first)
-      void inspect(first)
+      if (autoProbed.current.has(autoProbeUrl)) return
+      autoProbed.current.add(autoProbeUrl)
+      void inspect(autoProbeUrl)
     }, 450)
     return () => window.clearTimeout(timer)
-  }, [urls, inspect])
+  }, [autoProbeUrl, inspect])
+
+  function handlePlaylistChange(checked: boolean) {
+    setPlaylistOverride(checked)
+    if (!firstUrl || !isYouTubePlaylistUrl(firstUrl)) return
+    autoProbed.current.delete(firstUrl)
+    if (!checked) {
+      probeSequence.current += 1
+      setProbing(false)
+      if (collection?.kind === "youtube-playlist" || probing) {
+        setProbeInfo(null)
+        setSelectedEntries(new Set())
+        setError(null)
+      }
+    }
+  }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault()
@@ -143,9 +186,13 @@ export function NewDownloadDialog({ open, onOpenChange, initialUrl = "" }: NewDo
       const resolutionErrors: string[] = []
       let expanded = false
       if (collection) {
-        const chosen = collection.entries.filter((entry) => selectedEpisodes.has(entry.url))
+        const chosen = collection.entries.filter((entry) => selectedEntries.has(entry.url))
         if (!chosen.length) {
-          setError("Select at least one episode.")
+          setError(`Select at least one ${collectionCopy.item}.`)
+          return
+        }
+        if (!collectionId) {
+          setError(`This ${collectionCopy.item === "track" ? "playlist" : "collection"} is missing an id.`)
           return
         }
         requests.push(
@@ -155,14 +202,17 @@ export function NewDownloadDialog({ open, onOpenChange, initialUrl = "" }: NewDo
             mode: "media" as const,
             playlist: false,
             filename: null,
-            collection_id: collection.drama_id,
+            collection_id: collectionId,
+            collection_kind: collectionKindFor(collectionId, collection.kind),
             collection_title: probeInfo?.title ?? null,
             episode: entry.index,
           }))
         )
       } else {
         for (const url of pasted) {
-          if (!SHORTDRAMA_URL.test(url)) {
+          const drama = isShortDramaUrl(url)
+          const youtubePlaylist = isYouTubePlaylistUrl(url)
+          if (!drama && !(youtubePlaylist && playlist)) {
             requests.push({
               ...common,
               url,
@@ -170,19 +220,28 @@ export function NewDownloadDialog({ open, onOpenChange, initialUrl = "" }: NewDo
               playlist,
               filename: filename.trim() || null,
               collection_id: null,
+              collection_kind: null,
               collection_title: null,
               episode: null,
             })
             continue
           }
           // The user may have clicked Add before Inspect finished. Expand the
-          // short drama here so a raw page URL is never queued.
+          // collection here so a raw drama or playlist URL is never queued.
           expanded = true
+          autoProbed.current.add(url)
           try {
-            const info = await probe(url, "media")
+            const info = await probe(url, "media", true)
             const entries = info.collection?.entries ?? []
             if (!entries.length) {
-              throw new Error(info.collection?.message || "No episodes were found for this drama.")
+              throw new Error(
+                info.collection?.message ||
+                  (drama ? "No episodes were found for this drama." : "No tracks were found for this playlist or album.")
+              )
+            }
+            const resolvedId = collectionIdOf(info.collection)
+            if (!resolvedId) {
+              throw new Error(drama ? "This drama is missing an id." : "This playlist is missing an id.")
             }
             requests.push(
               ...entries.map((entry) => ({
@@ -191,14 +250,21 @@ export function NewDownloadDialog({ open, onOpenChange, initialUrl = "" }: NewDo
                 mode: "media" as const,
                 playlist: false,
                 filename: null,
-                collection_id: info.collection?.drama_id ?? null,
+                collection_id: resolvedId,
+                collection_kind: collectionKindFor(resolvedId, info.collection?.kind),
                 collection_title: info.title,
                 episode: entry.index,
               }))
             )
           } catch (cause) {
             resolutionErrors.push(
-              `${url}\n${cause instanceof Error ? cause.message : "Could not resolve this drama."}`
+              `${url}\n${
+                cause instanceof Error
+                  ? cause.message
+                  : drama
+                    ? "Could not resolve this drama."
+                    : "Could not resolve this playlist."
+              }`
             )
           }
         }
@@ -250,9 +316,11 @@ export function NewDownloadDialog({ open, onOpenChange, initialUrl = "" }: NewDo
                 rows={3}
                 value={urls}
                 onChange={(event) => {
+                  probeSequence.current += 1
+                  setProbing(false)
                   setUrls(event.target.value)
                   setProbeInfo(null)
-                  setSelectedEpisodes(new Set())
+                  setSelectedEntries(new Set())
                 }}
                 placeholder={"https://www.youtube.com/watch?v=…\nhttps://example.com/your-file.zip"}
                 spellCheck={false}
@@ -298,9 +366,17 @@ export function NewDownloadDialog({ open, onOpenChange, initialUrl = "" }: NewDo
 
             <div className="flex flex-wrap gap-x-6 gap-y-3 rounded-xl border bg-muted/35 px-4 py-3">
               <Field orientation="horizontal" className="w-auto">
-                <Switch id="download-playlist" checked={playlist} onCheckedChange={setPlaylist} />
+                <Switch
+                  id="download-playlist"
+                  checked={playlist}
+                  onCheckedChange={handlePlaylistChange}
+                />
                 <FieldLabel htmlFor="download-playlist">Include playlist</FieldLabel>
-                <FieldDescription>Max 100 items</FieldDescription>
+                <FieldDescription>
+                  {detectedYoutubePlaylist
+                    ? `Up to ${MAX_COLLECTION_ITEMS} tracks in one collection`
+                    : "Max 100 items"}
+                </FieldDescription>
               </Field>
               <Field orientation="horizontal" className="w-auto">
                 <Switch id="download-subtitles" checked={subtitles} onCheckedChange={setSubtitles} />
@@ -309,11 +385,37 @@ export function NewDownloadDialog({ open, onOpenChange, initialUrl = "" }: NewDo
               </Field>
             </div>
 
-            {looksLikePlaylist && !playlist && (
+            {detectedPlaylist && !collection && (
               <p className="flex items-start gap-2 rounded-lg border border-brand/40 bg-brand/10 px-3 py-2 text-[0.6875rem] leading-relaxed">
                 <ListVideo className="mt-0.5 size-3.5 shrink-0" />
-                Playlist link detected. Turn on <strong>Include playlist</strong> to download every item
-                (up to 100), then use <strong>Inspect first link</strong> to confirm the count.
+                <span>
+                  {detectedYoutubePlaylist ? (
+                    playlist ? (
+                      <>
+                        {probing
+                          ? "Playlist or album detected. Syncing the full track list…"
+                          : `Playlist or album detected. Every track is queued as its own download in one collection (up to ${MAX_COLLECTION_ITEMS}).`}{" "}
+                        Turn off <strong>Include playlist</strong> to save only the first track.
+                      </>
+                    ) : (
+                      <>
+                        Playlist link detected. Turn on <strong>Include playlist</strong> to sync every track
+                        into one collection (up to {MAX_COLLECTION_ITEMS}), or leave it off to save only the
+                        first item.
+                      </>
+                    )
+                  ) : playlist ? (
+                    <>
+                      Playlist or album detected. Every item (up to 100) will be included. Turn off{" "}
+                      <strong>Include playlist</strong> to save only the first item.
+                    </>
+                  ) : (
+                    <>
+                      Playlist link detected. Turn on <strong>Include playlist</strong> to download every item
+                      (up to 100), then use <strong>Inspect first link</strong> to confirm the count.
+                    </>
+                  )}
+                </span>
               </p>
             )}
 
@@ -418,18 +520,18 @@ export function NewDownloadDialog({ open, onOpenChange, initialUrl = "" }: NewDo
               <div className="overflow-hidden rounded-xl border bg-card">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
                   <div className="flex items-center gap-2 text-sm font-medium">
-                    Episodes
+                    {collectionCopy.items[0].toUpperCase() + collectionCopy.items.slice(1)}
                     <Badge variant="secondary">{collection.entries.length}</Badge>
                   </div>
                   <label className="flex items-center gap-2 text-xs">
                     <Checkbox
-                      checked={allEpisodesSelected ? true : selectedEpisodes.size ? "indeterminate" : false}
+                      checked={allEntriesSelected ? true : selectedEntries.size ? "indeterminate" : false}
                       onCheckedChange={(checked) =>
-                        setSelectedEpisodes(
+                        setSelectedEntries(
                           checked === true ? new Set(collection.entries.map((entry) => entry.url)) : new Set()
                         )
                       }
-                      aria-label="Select all episodes"
+                      aria-label={`Select all ${collectionCopy.items}`}
                     />
                     Select all
                   </label>
@@ -448,19 +550,21 @@ export function NewDownloadDialog({ open, onOpenChange, initialUrl = "" }: NewDo
                           className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-muted/60"
                         >
                           <Checkbox
-                            checked={selectedEpisodes.has(entry.url)}
+                            checked={selectedEntries.has(entry.url)}
                             onCheckedChange={(checked) =>
-                              setSelectedEpisodes((previous) => {
+                              setSelectedEntries((previous) => {
                                 const next = new Set(previous)
                                 if (checked === true) next.add(entry.url)
                                 else next.delete(entry.url)
                                 return next
                               })
                             }
-                            aria-label={`Episode ${entry.index}`}
+                            aria-label={`${collectionItemTitle} ${entry.index}`}
                           />
                           <span>{entry.title}</span>
-                          <span className="ml-auto text-[0.625rem] text-muted-foreground">short drama</span>
+                          <span className="ml-auto text-[0.625rem] text-muted-foreground">
+                            {collectionKind === "tiktok-shortdrama" ? "short drama" : "track"}
+                          </span>
                         </label>
                       ))}
                     </div>
@@ -468,9 +572,11 @@ export function NewDownloadDialog({ open, onOpenChange, initialUrl = "" }: NewDo
                 )}
                 <div className="flex items-center justify-between border-t px-4 py-2 text-[0.6875rem] text-muted-foreground">
                   <span>
-                    {selectedEpisodes.size} of {collection.entries.length} selected
+                    {selectedEntries.size} of {collection.entries.length} selected
                   </span>
-                  <span>Up to 200 episodes</span>
+                  <span>
+                    Up to {MAX_COLLECTION_ITEMS} {collectionCopy.items}
+                  </span>
                 </div>
               </div>
             )}
@@ -494,7 +600,7 @@ export function NewDownloadDialog({ open, onOpenChange, initialUrl = "" }: NewDo
                 Cancel
               </Button>
             </DialogClose>
-            <Button type="submit" disabled={submitting || !urls.trim() || Boolean(collection && selectedEpisodes.size === 0)}>
+            <Button type="submit" disabled={submitting || !urls.trim() || Boolean(collection && selectedEntries.size === 0)}>
               {submitting ? <Spinner /> : <ArrowDownToLine />}
               Add to downloads
             </Button>

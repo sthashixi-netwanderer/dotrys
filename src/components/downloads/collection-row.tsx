@@ -13,12 +13,13 @@ import {
   ItemTitle,
 } from "@/components/ui/item"
 import { Progress } from "@/components/ui/progress"
-import { STATUS } from "@/lib/brand"
+import { COLLECTION_COPY, STATUS } from "@/lib/brand"
 import { formatBytes, formatPercent, formatSpeed } from "@/lib/format"
 import { summarizeGroup, type CollectionGroup } from "@/lib/groups"
 
 export function CollectionRow({ group, onOpen }: { group: CollectionGroup; onOpen: () => void }) {
   const summary = summarizeGroup(group)
+  const copy = COLLECTION_COPY[group.collectionKind]
   const status = STATUS[summary.status]
   const StatusIcon = status.icon
   const thumbnailJob = group.jobs.find((job) => job.thumbnail_url) ?? group.jobs[0]
@@ -46,9 +47,11 @@ export function CollectionRow({ group, onOpen }: { group: CollectionGroup; onOpe
           </Badge>
         </ItemHeader>
         <ItemDescription className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          <span>Short drama collection</span>
+          <span>{copy.label}</span>
           <span className="size-0.5 rounded-full bg-muted-foreground/50" />
-          <span>{summary.total} episodes</span>
+          <span>
+            {summary.total} {summary.total === 1 ? copy.item : copy.items}
+          </span>
           <span className="size-0.5 rounded-full bg-muted-foreground/50" />
           <span className="numeric">{group.id}</span>
         </ItemDescription>
@@ -56,7 +59,7 @@ export function CollectionRow({ group, onOpen }: { group: CollectionGroup; onOpe
           <Progress value={percent} className="h-1.5 [&_[data-slot=progress-indicator]]:bg-success" />
           <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-[0.6875rem] text-muted-foreground numeric">
             <span>
-              {summary.completed} of {summary.total} episodes complete
+              {summary.completed} of {summary.total} {copy.items} complete
               {summary.active ? ` · ${summary.active} active` : ""}
             </span>
             <span>

@@ -195,6 +195,14 @@ def test_thumbnail_tokens_are_opaque_and_bounded():
     assert discover.register_thumbnail("javascript:alert(1)") is None
 
 
+def test_collection_folder_history_recovers_playlist_suffix(tmp_path):
+    from dotrys.history import keys_for_download_folder
+
+    folder = tmp_path / "Album - SWAGUU [MzqlCmPk]"
+    folder.mkdir()
+    assert "collection-suffix:MzqlCmPk" in keys_for_download_folder(folder)
+
+
 def test_downloaded_folder_history_hides_tiktok_drama_and_youtube_video(tmp_path, monkeypatch):
     from dotrys.history import reconcile_download_history
 

@@ -1,9 +1,10 @@
-import type { Job, JobStatus } from "./types"
-import { ACTIVE_STATUSES } from "./brand"
+import type { CollectionKind, Job, JobStatus } from "./types"
+import { ACTIVE_STATUSES, collectionCopyFor, collectionKindFor } from "./brand"
 
 export interface CollectionGroup {
   kind: "collection"
   id: string
+  collectionKind: CollectionKind
   title: string
   jobs: Job[]
   latest: Job
@@ -43,10 +44,14 @@ export function groupDownloads(jobs: Job[]): DownloadEntry[] {
       continue
     }
     const latest = [...members].sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
+    const collectionKind = collectionKindFor(id, members.find((job) => job.collection_kind)?.collection_kind)
     entries.push({
       kind: "collection",
       id,
-      title: members.find((job) => job.collection_title)?.collection_title || "Short drama",
+      collectionKind,
+      title:
+        members.find((job) => job.collection_title)?.collection_title ||
+        collectionCopyFor(id, collectionKind).fallbackTitle,
       jobs: members,
       latest,
     })

@@ -9,6 +9,21 @@ def test_youtube_video_and_playlist_identities_match_across_url_shapes():
     assert "youtube:playlist:PL123" in watch & playlist
 
 
+def test_youtube_music_playlist_and_album_identities():
+    playlist_id = "OLAK5uy_m6AcBqsu2DD0wP5mzdgt2uDoYMzqlCmPk"
+    playlist = keys_for_url(f"https://music.youtube.com/playlist?list={playlist_id}")
+    album = keys_for_url("https://music.youtube.com/browse/MPREb_C47a03Gp5bm")
+    watch = keys_for_url(f"https://music.youtube.com/watch?v=3ADn2J7UqK8&list={playlist_id}")
+    assert f"youtube:playlist:{playlist_id}" in playlist & watch
+    assert "youtube:playlist:MPREb_C47a03Gp5bm" in album
+    job = keys_for_job({
+        "url": "https://www.youtube.com/watch?v=3ADn2J7UqK8",
+        "collection_id": playlist_id,
+    })
+    assert f"collection:{playlist_id}" in job
+    assert "collection-suffix:MzqlCmPk" in job
+
+
 def test_tiktok_drama_and_collection_identities_match():
     drama = keys_for_url("https://www.tiktok.com/shortdrama/episode/7720847348070519826/17")
     assert "tiktok:drama:7720847348070519826" in drama

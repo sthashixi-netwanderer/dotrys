@@ -16,7 +16,7 @@ import {
 import { Item, ItemActions, ItemContent, ItemDescription, ItemHeader, ItemMedia, ItemTitle } from "@/components/ui/item"
 import { Progress } from "@/components/ui/progress"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { QUALITY_LABEL, STATUS, actionsFor, primaryFile, type JobAction } from "@/lib/brand"
+import { QUALITY_LABEL, STATUS, actionsFor, collectionItemLabel, primaryFile, type JobAction } from "@/lib/brand"
 import { bytesToKibPerSecond, formatBytes, formatDate, formatDateTime, formatDuration, formatPercent, hostname } from "@/lib/format"
 import type { Job } from "@/lib/types"
 import { cn } from "cn"
@@ -69,7 +69,7 @@ export function DownloadRow({ job, onAction, onOpenSettings }: DownloadRowProps)
           {job.episode ? (
             <>
               <span className="size-0.5 rounded-full bg-muted-foreground/50" />
-              <span>Episode {job.episode}</span>
+              <span>{collectionItemLabel(job, job.episode)}</span>
             </>
           ) : null}
           {job.engine === "media" && (

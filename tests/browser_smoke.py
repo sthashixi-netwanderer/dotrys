@@ -298,6 +298,66 @@ def test_update_prompt_in_titlebar_and_settings(live_app, browser_page):
     assert not errors, errors
 
 
+def test_app_release_popup_titlebar_and_settings(live_app, browser_page):
+    base, _config = live_app
+    page, errors = browser_page
+    release_url = "https://github.com/sthashixi-netwanderer/dotrys/releases/tag/v0.2.0"
+    state = {
+        "checked_at": "2026-12-24T09:00:00+00:00",
+        "installed": {"yt-dlp": "2026.12.12", "yt-dlp-ejs": "0.9.0"},
+        "latest": {"yt-dlp": "2026.12.12", "yt-dlp-ejs": "0.9.0"},
+        "updates": [],
+        "error": None,
+        "checking": False,
+        "applying": False,
+        "restart_required": False,
+        "last_result": None,
+        "app": {
+            "current": "0.1.0",
+            "latest": "0.2.0",
+            "available": True,
+            "name": "Dotrys v0.2.0",
+            "url": release_url,
+            "published_at": "2026-12-24T08:00:00Z",
+            "checked_at": "2026-12-24T09:00:00+00:00",
+            "error": None,
+        },
+    }
+    page.add_init_script("window.__opened = []; window.open = (...args) => { window.__opened.push(args); return null }")
+    page.route(re.compile(r"/api/updates$"), lambda route: route.fulfill(json=state))
+    page.goto(base)
+    dialog = page.get_by_role("alertdialog", name=re.compile("Dotrys v0.2.0 is available"))
+    expect(dialog).to_be_visible(timeout=10000)
+    page.screenshot(path="test-results/app-update-popup.png")
+    dialog.get_by_role("button", name="Not now").click()
+    expect(dialog).not_to_be_visible()
+
+    # Dismissing hides the automatic prompt for this version, but the titlebar
+    # and settings keep offering the update.
+    titlebar_update = page.get_by_role("button", name=re.compile("Update available: Dotrys v0.2.0"))
+    expect(titlebar_update).to_be_visible()
+    page.reload()
+    expect(page.get_by_text("Local engine connected", exact=True).first).to_be_visible()
+    expect(titlebar_update).to_be_visible()
+    expect(dialog).not_to_be_visible()
+
+    titlebar_update.click()
+    expect(dialog).to_be_visible()
+    dialog.get_by_role("button", name=re.compile("Download update")).click()
+    expect(dialog).not_to_be_visible()
+    assert page.evaluate("window.__opened[0]?.[0]") == release_url
+
+    page.locator("header").get_by_role("button", name="Settings").click()
+    settings = page.get_by_role("dialog", name=re.compile("Settings"))
+    expect(settings.get_by_text("Dotrys app", exact=True)).to_be_visible()
+    expect(settings.get_by_text("Installed v0.1.0", exact=False)).to_be_visible()
+    expect(settings.get_by_text("latest v0.2.0", exact=False)).to_be_visible()
+    expect(settings.get_by_role("button", name=re.compile("Update available: Dotrys v0.2.0"))).to_be_visible()
+    page.screenshot(path="test-results/app-update-settings.png")
+    page.keyboard.press("Escape")
+    assert not errors, errors
+
+
 def test_media_thumbnail_appears_with_a_file_fallback(live_app, http_source, browser_page):
     if not http_source["video"].exists():
         pytest.skip("FFmpeg is needed for the media fixture")
@@ -421,32 +481,166 @@ def test_bulk_actions_from_the_queue(live_app, http_source, browser_page):
     assert not errors, errors
 
 
-def test_youtube_playlist_hint_and_probe(live_app, browser_page):
+def test_youtube_music_playlist_and_album_sync_to_collection(live_app, browser_page):
     base, _config = live_app
     page, errors = browser_page
-    page.route(
-        re.compile(r"/api/probe$"),
-        lambda route: route.fulfill(
+    probes, posts = [], []
+    playlist_id = "OLAK5uy_m6AcBqsu2DD0wP5mzdgt2uDoYMzqlCmPk"
+    album_id = "OLAK5uy_lGWnZbqHcsUTWlW1HNYfa1NI7nfxA4L5A"
+    entries = [
+        {"index": number, "title": f"Track {number}", "url": f"https://www.youtube.com/watch?v=track{number:06d}"}
+        for number in (1, 2, 3)
+    ]
+    album_url = "https://music.youtube.com/browse/MPREb_C47a03Gp5bm"
+
+    def probe_route(route):
+        payload = route.request.post_data_json
+        probes.append(payload)
+        album = "browse" in payload["url"]
+        route.fulfill(
             json={
                 "engine": "media",
-                "title": "A YouTube playlist",
-                "extractor": "YoutubeTab",
-                "playlist_count": 12,
-                "formats": [],
+                "title": "Album - SWAGUU (DELUXE)" if album else "A YouTube playlist",
+                "extractor": "YouTube Music",
+                "collection": {
+                    "kind": "youtube-playlist",
+                    "collection_id": album_id if album else playlist_id,
+                    "entries": entries,
+                    "episode_count": len(entries),
+                    "message": None,
+                },
             }
+        )
+
+    def jobs_route(route):
+        if route.request.method == "POST":
+            posts.append(route.request.post_data_json)
+            route.fulfill(status=201, json={"id": f"job-{len(posts)}"})
+        else:
+            route.continue_()
+
+    page.route(re.compile(r"/api/probe$"), probe_route)
+    page.route(re.compile(r"/api/jobs$"), jobs_route)
+    page.goto(base)
+    expect(page.get_by_text("Local engine connected", exact=True).first).to_be_visible()
+    page.get_by_role("button", name=re.compile("New download")).first.click()
+    dialog = page.get_by_role("dialog", name=re.compile("New download"))
+    switch = dialog.get_by_role("switch", name="Include playlist")
+
+    # A YouTube Music playlist syncs its full track list automatically.
+    dialog.get_by_label(re.compile("Download links")).fill(
+        "https://music.youtube.com/playlist?list=OLAK5uy_m6AcBqsu2DD0wP5mzdgt2uDoYMzqlCmPk"
+    )
+    expect(switch).to_be_checked()
+    select_all = dialog.get_by_role("checkbox", name="Select all tracks")
+    expect(select_all).to_be_visible(timeout=10000)
+    expect(select_all).to_be_checked()
+    for number in (1, 2, 3):
+        expect(dialog.get_by_text(f"Track {number}", exact=True)).to_be_visible()
+    assert probes[-1]["playlist"] is True
+    page.screenshot(path="test-results/youtube-playlist-dialog.png")
+    dialog.get_by_role("checkbox", name="Track 2").click()
+    dialog.get_by_role("button", name=re.compile("Add to downloads")).click()
+    expect(dialog).not_to_be_visible()
+    assert [post["url"] for post in posts] == [entries[0]["url"], entries[2]["url"]]
+    for post, episode in zip(posts, (1, 3), strict=True):
+        assert post["playlist"] is False
+        assert post["collection_id"] == playlist_id
+        assert post["collection_kind"] == "youtube-playlist"
+        assert post["collection_title"] == "A YouTube playlist"
+        assert post["episode"] == episode
+
+    # Album browse links sync too, and turning Include playlist off saves one item.
+    page.get_by_role("button", name=re.compile("New download")).first.click()
+    dialog = page.get_by_role("dialog", name=re.compile("New download"))
+    switch = dialog.get_by_role("switch", name="Include playlist")
+    dialog.get_by_label(re.compile("Download links")).fill(album_url)
+    expect(switch).to_be_checked()
+    expect(dialog.get_by_role("checkbox", name="Select all tracks")).to_be_visible(timeout=10000)
+    assert probes[-1]["url"] == album_url
+    assert probes[-1]["playlist"] is True
+    switch.click()
+    expect(switch).not_to_be_checked()
+    expect(dialog.get_by_text("Turn on Include playlist", exact=False)).to_be_visible()
+    expect(dialog.get_by_role("checkbox", name="Select all tracks")).to_have_count(0)
+    dialog.get_by_role("button", name=re.compile("Add to downloads")).click()
+    expect(dialog).not_to_be_visible()
+    assert len(posts) == 3
+    assert posts[-1]["url"] == album_url
+    assert posts[-1]["playlist"] is False
+    assert posts[-1].get("collection_id") is None
+
+    # A single track link is not a playlist and keeps the toggle off.
+    probe_count = len(probes)
+    page.get_by_role("button", name=re.compile("New download")).first.click()
+    dialog = page.get_by_role("dialog", name=re.compile("New download"))
+    switch = dialog.get_by_role("switch", name="Include playlist")
+    dialog.get_by_label(re.compile("Download links")).fill(
+        "https://music.youtube.com/watch?v=4tkyZ2ye1_c"
+    )
+    expect(switch).not_to_be_checked()
+    expect(dialog.get_by_text("Playlist or album detected", exact=False)).to_have_count(0)
+    page.wait_for_timeout(600)
+    assert len(probes) == probe_count
+    assert not errors, errors
+
+
+def test_youtube_playlist_submit_expands_before_queueing(live_app, browser_page):
+    base, _config = live_app
+    page, errors = browser_page
+    probes, posts = [], []
+    collection_id = "OLAK5uy_m6AcBqsu2DD0wP5mzdgt2uDoYMzqlCmPk"
+    entries = [
+        {"index": 1, "title": "First track", "url": "https://www.youtube.com/watch?v=track000001"},
+        {"index": 2, "title": "Second track", "url": "https://www.youtube.com/watch?v=track000002"},
+    ]
+    page.route(
+        re.compile(r"/api/probe$"),
+        lambda route: (
+            probes.append(route.request.post_data_json),
+            route.fulfill(
+                json={
+                    "engine": "media",
+                    "title": "Direct submit playlist",
+                    "extractor": "YouTube Music",
+                    "collection": {
+                        "kind": "youtube-playlist",
+                        "collection_id": collection_id,
+                        "entries": entries,
+                        "episode_count": 2,
+                        "message": None,
+                    },
+                }
+            ),
         ),
     )
+
+    def jobs_route(route):
+        if route.request.method == "POST":
+            posts.append(route.request.post_data_json)
+            route.fulfill(status=201, json={"id": f"job-{len(posts)}"})
+        else:
+            route.continue_()
+
+    page.route(re.compile(r"/api/jobs$"), jobs_route)
     page.goto(base)
     expect(page.get_by_text("Local engine connected", exact=True).first).to_be_visible()
     page.get_by_role("button", name=re.compile("New download")).first.click()
     dialog = page.get_by_role("dialog", name=re.compile("New download"))
     dialog.get_by_label(re.compile("Download links")).fill(
-        "https://www.youtube.com/playlist?list=PL1234567890"
+        "https://music.youtube.com/playlist?list=OLAK5uy_m6AcBqsu2DD0wP5mzdgt2uDoYMzqlCmPk"
     )
-    expect(dialog.get_by_text("Playlist link detected", exact=False)).to_be_visible()
-    dialog.get_by_role("switch", name="Include playlist").click()
-    dialog.get_by_role("button", name=re.compile("Inspect first link")).click()
-    expect(dialog.get_by_text("Playlist with 12 entries", exact=False)).to_be_visible(timeout=10000)
+    # Deliberately submit before the automatic sync settles.
+    dialog.get_by_role("button", name=re.compile("Add to downloads")).click()
+    expect(page.get_by_text("2 downloads added to your queue.", exact=True)).to_be_visible(timeout=15000)
+    assert [post["url"] for post in posts] == [entry["url"] for entry in entries]
+    assert all(post["playlist"] is False for post in posts)
+    assert all(post["collection_id"] == collection_id for post in posts)
+    assert all(post["collection_kind"] == "youtube-playlist" for post in posts)
+    assert all(post["collection_title"] == "Direct submit playlist" for post in posts)
+    assert [post["episode"] for post in posts] == [1, 2]
+    assert any(probe["playlist"] is True for probe in probes)
+    expect(dialog).not_to_be_visible()
     assert not errors, errors
 
 
@@ -719,6 +913,53 @@ def test_collection_grouping_and_detail(live_app, http_source, browser_page):
     expect(dialog).not_to_be_visible()
     page.get_by_role("searchbox", name="Search downloads").fill("no such drama")
     expect(page.get_by_text("No matches. A fresh search?", exact=True)).to_be_visible()
+    assert not errors, errors
+
+
+def test_youtube_collection_grouping_labels(live_app, http_source, browser_page):
+    base, _config = live_app
+    page, errors = browser_page
+    page.goto(base)
+    expect(page.get_by_text("Local engine connected", exact=True).first).to_be_visible()
+    future = (datetime.now() + timedelta(days=1)).astimezone().isoformat()
+    page.evaluate(
+        """async (jobs) => {
+            for (const body of jobs) {
+                await fetch('/api/jobs', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json', 'X-Dotrys-Client': 'dotrys'},
+                    body: JSON.stringify(body),
+                })
+            }
+        }""",
+        [
+            {
+                "url": f"{http_source['url']}/file?track={track}",
+                "scheduled_at": future,
+                "collection_id": "OLAK5uy_m6AcBqsu2DD0wP5mzdgt2uDoYMzqlCmPk",
+                "collection_kind": "youtube-playlist",
+                "collection_title": "Grouped Album",
+                "episode": track,
+            }
+            for track in (1, 2)
+        ],
+    )
+    group = page.locator("[data-group-id]")
+    expect(group).to_have_count(1, timeout=10000)
+    expect(group.get_by_text("Grouped Album", exact=True)).to_be_visible()
+    expect(group.get_by_text("Playlist collection", exact=True)).to_be_visible()
+    expect(group.get_by_text("2 tracks", exact=True)).to_be_visible()
+    group.get_by_role("button", name=re.compile("Details")).click()
+    dialog = page.get_by_role("dialog", name=re.compile("Grouped Album"))
+    expect(dialog).to_be_visible()
+    expect(dialog.get_by_text("One collection, every track", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("2 tracks", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("Shared track folder", exact=True)).to_be_visible()
+    expect(dialog.locator("[data-job-id]")).to_have_count(2)
+    for track in (1, 2):
+        expect(dialog.get_by_text(f"Track {track}", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Close").click()
+    expect(dialog).not_to_be_visible()
     assert not errors, errors
 
 

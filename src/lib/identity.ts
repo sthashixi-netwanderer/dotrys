@@ -30,7 +30,8 @@ export function sourceKeys(url: string): Set<string> {
       const match = path.match(/^\/(?:shorts|embed|live)\/([A-Za-z0-9_-]{6,20})/)
       video = match ? match[1] : null
     }
-    const playlist = parsed.searchParams.get("list")
+    const browse = path.match(/^\/browse\/((?:MPREb_|VL)[A-Za-z0-9_-]+)/)
+    const playlist = parsed.searchParams.get("list") ?? browse?.[1] ?? null
     if (video) keys.add(`youtube:video:${video}`)
     if (playlist) keys.add(`youtube:playlist:${playlist}`)
   }

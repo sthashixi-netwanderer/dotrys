@@ -2,7 +2,8 @@ import pytest
 
 from dotrys import collections
 from dotrys.config import Config
-from dotrys.media import probe
+from dotrys.media import probe, resolve_youtube_collection
+from dotrys.media_worker import collection_result
 
 URL = "https://www.tiktok.com/shortdrama/episode/7720847348070519826/1"
 DRAMA = "7720847348070519826"
@@ -117,6 +118,104 @@ def test_probe_routes_shortdrama_before_engine_selection(tmp_path, monkeypatch):
     result = probe(URL, Config(tmp_path, tmp_path))
     assert result["extractor"] == "TikTok Short Drama"
     assert [entry["index"] for entry in result["collection"]["entries"]] == [1, 2]
+
+
+PLAYLIST = "https://music.youtube.com/playlist?list=OLAK5uy_m6AcBqsu2DD0wP5mzdgt2uDoYMzqlCmPk"
+PLAYLIST_ID = "OLAK5uy_m6AcBqsu2DD0wP5mzdgt2uDoYMzqlCmPk"
+ALBUM = "https://music.youtube.com/browse/MPREb_C47a03Gp5bm"
+
+
+def test_youtube_collection_url_recognition():
+    assert collections.youtube_playlist_id(PLAYLIST) == PLAYLIST_ID
+    assert collections.youtube_playlist_id(ALBUM) == "MPREb_C47a03Gp5bm"
+    assert collections.youtube_playlist_id("https://music.youtube.com/watch?v=4tkyZ2ye1_c") is None
+    assert collections.is_youtube_collection(PLAYLIST)
+    assert collections.is_youtube_collection(ALBUM)
+    assert collections.is_youtube_collection("https://www.youtube.com/watch?v=abcdefghijk&list=PL123")
+    assert collections.is_youtube_collection("https://www.youtube.com/playlist?list=PL123")
+    assert not collections.is_youtube_collection("https://example.com/playlist?list=PL123")
+    assert not collections.is_youtube_collection("https://music.youtube.com/watch?v=4tkyZ2ye1_c")
+
+
+def test_youtube_collection_resolution_builds_bounded_entries(tmp_path, monkeypatch):
+    monkeypatch.setattr("dotrys.media.validate_public_url", lambda url, allow: url)
+    captured = {}
+
+    def runner(payload, stop, progress, timeout=None):
+        captured.update(payload)
+        return {
+            "title": "Album - SWAGUU (DELUXE)",
+            "playlist_id": PLAYLIST_ID,
+            "playlist_count": 250,
+            "extractor": "YoutubeTab",
+            "entries": [
+                {"index": 1, "title": "Volume", "url": "https://www.youtube.com/watch?v=3ADn2J7UqK8"},
+                {"index": 2, "title": "GTA", "url": "https://www.youtube.com/watch?v=3Z5kpLEOHDY"},
+            ],
+        }
+
+    monkeypatch.setattr("dotrys.media.run_worker", runner)
+    result = resolve_youtube_collection(ALBUM, Config(tmp_path, tmp_path))
+    assert captured["command"] == "collection"
+    assert captured["job"]["url"] == ALBUM
+    assert captured["job"]["playlist"] is True
+    assert result["extractor"] == "YouTube Music"
+    assert result["title"] == "Album - SWAGUU (DELUXE)"
+    collection = result["collection"]
+    assert collection["kind"] == "youtube-playlist"
+    assert collection["collection_id"] == PLAYLIST_ID
+    assert collection["episode_count"] == 250
+    assert [entry["index"] for entry in collection["entries"]] == [1, 2]
+    assert "first 2 of 250 tracks" in collection["message"]
+
+
+def test_probe_resolves_youtube_collections_only_with_playlist_enabled(tmp_path, monkeypatch):
+    monkeypatch.setattr("dotrys.media.validate_public_url", lambda url, allow: url)
+    calls = []
+
+    def fake_resolve(url, config):
+        calls.append(("resolve", url))
+        return {"engine": "media", "title": "Album", "extractor": "YouTube Music",
+                "collection": {"kind": "youtube-playlist", "collection_id": PLAYLIST_ID,
+                               "entries": [{"index": 1, "title": "Track", "url": "https://www.youtube.com/watch?v=abcdefghijk"}],
+                               "episode_count": 1, "message": None}}
+
+    def fake_worker(payload, stop, progress, timeout=None):
+        calls.append(("worker", payload["command"], payload["job"]["playlist"]))
+        return {"engine": "media", "title": "Single item", "extractor": "YouTube", "playlist_count": 1}
+
+    monkeypatch.setattr("dotrys.media.resolve_youtube_collection", fake_resolve)
+    monkeypatch.setattr("dotrys.media.run_worker", fake_worker)
+    config = Config(tmp_path, tmp_path)
+    opt_out = probe(ALBUM, config, playlist=False)
+    assert opt_out["title"] == "Single item"
+    included = probe(ALBUM, config, playlist=True)
+    assert included["collection"]["collection_id"] == PLAYLIST_ID
+    assert calls == [("worker", "probe", False), ("resolve", ALBUM)]
+
+
+def test_collection_worker_normalizes_youtube_entries():
+    result = collection_result({
+        "title": "Album - SWAGUU",
+        "id": PLAYLIST_ID,
+        "playlist_count": 3,
+        "extractor_key": "YoutubeTab",
+        "entries": [
+            {"id": "3ADn2J7UqK8", "title": "Volume", "url": "https://music.youtube.com/watch?v=3ADn2J7UqK8",
+             "ie_key": "Youtube"},
+            {"id": "3Z5kpLEOHDY", "title": " GTA ", "webpage_url": "https://www.youtube.com/watch?v=3Z5kpLEOHDY",
+             "ie_key": "Youtube"},
+            {"title": "", "url": "javascript:alert(1)"},
+            None,
+        ],
+    })
+    assert result["playlist_id"] == PLAYLIST_ID
+    assert result["playlist_count"] == 3
+    assert [entry["index"] for entry in result["entries"]] == [1, 2]
+    assert result["entries"][0]["url"] == "https://www.youtube.com/watch?v=3ADn2J7UqK8"
+    assert result["entries"][1] == {
+        "index": 2, "title": "GTA", "url": "https://www.youtube.com/watch?v=3Z5kpLEOHDY"
+    }
 
 
 def test_cookie_header_reads_only_tiktok_cookies(tmp_path):

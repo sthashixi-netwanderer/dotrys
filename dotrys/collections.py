@@ -1,14 +1,18 @@
-"""TikTok short-drama collection detection.
+"""Collection detection for TikTok short dramas and YouTube playlists.
 
 The public short-drama page currently requires a login and yt-dlp has no
 short-drama extractor, so the episode list must come from the page's embedded
 data. We only trust episode URLs that name the same drama id, and we never
 invent episodes: when the page hides the list, the UI says what is needed.
+
+YouTube playlists and albums are detected here and resolved with yt-dlp in
+``media.resolve_youtube_collection``.
 """
 
 import re
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
@@ -23,8 +27,17 @@ SHORTDRAMA = re.compile(
 EPISODE_BASE = "https://www.tiktok.com/shortdrama/episode/{drama}/{episode}"
 DRAMA_API = "https://www.tiktok.com/api/drama/episode/item_list/"
 API_PAGE_SIZE = 24
-MAX_EPISODES = 200
+MAX_COLLECTION_ITEMS = 200
+MAX_EPISODES = MAX_COLLECTION_ITEMS
 MAX_PAGE_BYTES = 8 * 1024 * 1024
+
+YOUTUBE_COLLECTION_HOSTS = {
+    "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
+}
+YOUTUBE_ID = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
+YOUTUBE_BROWSE = re.compile(r"^/browse/((?:MPREb_|VL)[A-Za-z0-9_-]+)/?$", re.IGNORECASE)
+YOUTUBE_PLAYLIST_PATH = re.compile(r"^/(?:playlist|sets)(?:/|$)", re.IGNORECASE)
+COLLECTION_KINDS = {"tiktok-shortdrama", "youtube-playlist"}
 COUNT_FIELDS = (
     "episodeCount", "episode_count", "totalEpisode", "total_episode",
     "episodeTotal", "totalEpisodes", "episodesCount",
@@ -38,6 +51,45 @@ def drama_id(url: str) -> str | None:
 
 def is_shortdrama(url: str) -> bool:
     return drama_id(url) is not None
+
+
+def youtube_playlist_id(url: str) -> str | None:
+    """The URL's explicit YouTube playlist or album id, when it has a safe one."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    if (parts.hostname or "").lower() not in YOUTUBE_COLLECTION_HOSTS:
+        return None
+    for value in parse_qs(parts.query).get("list") or []:
+        if YOUTUBE_ID.fullmatch(value):
+            return value
+    browse = YOUTUBE_BROWSE.match(parts.path or "")
+    if browse and YOUTUBE_ID.fullmatch(browse.group(1)):
+        return browse.group(1)
+    return None
+
+
+def is_youtube_collection(url: str) -> bool:
+    """True for YouTube playlist and album links that expand into tracks."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    if (parts.hostname or "").lower() not in YOUTUBE_COLLECTION_HOSTS:
+        return False
+    if youtube_playlist_id(url):
+        return True
+    return bool(YOUTUBE_PLAYLIST_PATH.match(parts.path or ""))
+
+
+def collection_kind_for(collection_id: str | None, kind: str | None = None) -> str | None:
+    """Resolve the collection flavour, inferring it for older queued jobs."""
+    if kind in COLLECTION_KINDS:
+        return kind
+    if not collection_id:
+        return None
+    return "tiktok-shortdrama" if collection_id.isdigit() else "youtube-playlist"
 
 
 def _normalized(text: str) -> str:
@@ -296,6 +348,7 @@ def resolve_shortdrama(
         "extractor": "TikTok Short Drama",
         "collection": {
             "kind": "tiktok-shortdrama",
+            "collection_id": drama,
             "drama_id": drama,
             "entries": entries,
             "episode_count": count,

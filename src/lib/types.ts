@@ -10,6 +10,7 @@ export type JobStatus =
 
 export type DownloadMode = "auto" | "media" | "file"
 export type Quality = "best" | "2160" | "1080" | "720" | "480" | "audio"
+export type CollectionKind = "tiktok-shortdrama" | "youtube-playlist"
 
 export interface Job {
   id: string
@@ -35,6 +36,7 @@ export interface Job {
   retry_at?: string | null
   thumbnail_url?: string | null
   collection_id?: string | null
+  collection_kind?: CollectionKind | null
   collection_title?: string | null
   episode?: number | null
   created_at: string
@@ -54,6 +56,7 @@ export interface JobRequest {
   priority?: number
   scheduled_at?: string | null
   collection_id?: string | null
+  collection_kind?: CollectionKind | null
   collection_title?: string | null
   episode?: number | null
 }
@@ -96,6 +99,17 @@ export interface UpdateEntry {
   latest: string
 }
 
+export interface AppUpdateInfo {
+  current: string
+  latest: string | null
+  available: boolean
+  name: string | null
+  url: string | null
+  published_at: string | null
+  checked_at: string | null
+  error: string | null
+}
+
 export interface UpdateState {
   checked_at: string | null
   installed: Record<string, string | null>
@@ -106,6 +120,7 @@ export interface UpdateState {
   applying: boolean
   restart_required: boolean
   last_result: string | null
+  app?: AppUpdateInfo
 }
 
 export interface MediaFormat {
@@ -123,8 +138,9 @@ export interface CollectionEntry {
 }
 
 export interface CollectionInfo {
-  kind: string
-  drama_id: string
+  kind: CollectionKind
+  collection_id?: string
+  drama_id?: string
   entries: CollectionEntry[]
   episode_count: number | null
   message: string | null

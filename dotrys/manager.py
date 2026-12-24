@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 
 from .config import Config
-from .collections import is_shortdrama
+from .collections import collection_kind_for, is_shortdrama, is_youtube_collection
 from .direct import DownloadStopped, download_direct
 from .media import choose_engine, run_worker, worker_payload
 from .history import keys_for_download_folder, reconcile_download_history
@@ -75,11 +75,12 @@ def _friendly_folder(title: str, job_id: str) -> str:
 
 def _collection_folder(title: str | None, collection_id: str) -> str:
     suffix = f" [{collection_id[-8:]}]"
-    name = safe_filename(title or "Short drama")
+    fallback = "Short drama" if collection_kind_for(collection_id) == "tiktok-shortdrama" else "Playlist"
+    name = safe_filename(title or fallback)
     limit = 180 - len(suffix.encode())
     if len(name.encode("utf-8")) > limit:
         name = name.encode("utf-8")[:limit].decode("utf-8", "ignore").rstrip(" .")
-    return (name or "Short drama") + suffix
+    return (name or fallback) + suffix
 
 
 class Manager:
@@ -111,6 +112,11 @@ class Manager:
             raise ValueError(
                 "TikTok short-drama links expand into episodes. Inspect the link or use the "
                 "episode picker so Dotrys can queue the episodes."
+            )
+        if is_youtube_collection(request.url) and request.playlist and not request.collection_id:
+            raise ValueError(
+                "YouTube playlists and albums expand into tracks. Inspect the link or wait for "
+                "the track list so Dotrys can queue each track in a collection."
             )
         validate_public_url(request.url, self.config.allow_private_network)
         with self.lock:
@@ -332,7 +338,10 @@ class Manager:
         # A completed job may legitimately be named *.part/*.ytdl/*.tmp. Hide
         # those suffixes only while the job is incomplete.
         if job.get("collection_id") and job.get("episode") and job.get("engine") == "media":
-            prefix = f"Episode {int(job['episode']):03d}"
+            label = "Track" if collection_kind_for(
+                job.get("collection_id"), job.get("collection_kind")
+            ) == "youtube-playlist" else "Episode"
+            prefix = f"{label} {int(job['episode']):03d}"
             entries = [p for p in entries if p.name.startswith(prefix)]
         return [{"name": p.name, "size": p.stat().st_size} for p in entries
                 if p.is_file() and not p.is_symlink() and not p.name.startswith(".")

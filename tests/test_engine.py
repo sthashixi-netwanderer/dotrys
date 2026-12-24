@@ -629,6 +629,32 @@ def test_shared_drama_folder_and_episode_labels(http_source, engine):
     assert len(list(folder.glob("Episode 002*"))) == len(second_files)
 
 
+def test_shared_playlist_folder_and_track_labels(http_source, engine):
+    if not http_source["video"].exists():
+        pytest.skip("FFmpeg is needed for media fixtures")
+    manager, store, _config = engine
+    common = {
+        "mode": "media",
+        "collection_id": "OLAK5uy_m6AcBqsu2DD0wP5mzdgt2uDoYMzqlCmPk",
+        "collection_kind": "youtube-playlist",
+        "collection_title": "A Shared Album",
+    }
+    first = manager.submit(JobRequest(url=http_source["url"] + "/video.mp4", episode=1, **common))
+    second = manager.submit(JobRequest(url=http_source["url"] + "/video2.mp4", episode=2, **common))
+    for job in (first, second):
+        done = wait_for(store, job["id"], {"completed", "failed"}, timeout=30)
+        assert done["status"] == "completed", done["error"]
+    folder = manager.job_folder(first["id"])
+    assert folder == manager.job_folder(second["id"])
+    assert folder.name.startswith("A Shared Album [")
+    first_files = [file["name"] for file in manager.files(first["id"])]
+    second_files = [file["name"] for file in manager.files(second["id"])]
+    assert first_files and all(name.startswith("Track 001") for name in first_files)
+    assert second_files and all(name.startswith("Track 002") for name in second_files)
+    assert len(list(folder.glob("Track 001*"))) == len(first_files)
+    assert len(list(folder.glob("Track 002*"))) == len(second_files)
+
+
 def test_bulk_actions_pause_resume_stop_delete(http_source, engine):
     manager, store, _config = engine
     future = datetime.now(UTC) + timedelta(hours=1)
@@ -649,6 +675,17 @@ def test_raw_shortdrama_submission_is_rejected_with_guidance(tmp_path):
     manager = Manager(store, Config(tmp_path, tmp_path / "downloads"))
     with pytest.raises(ValueError, match="episode picker"):
         manager.submit(JobRequest(url="https://www.tiktok.com/shortdrama/episode/7720847348070519826/1"))
+    store.close()
+
+
+def test_raw_youtube_playlist_submission_is_rejected_with_guidance(tmp_path):
+    store = Store(tmp_path / "queue.db")
+    manager = Manager(store, Config(tmp_path, tmp_path / "downloads"))
+    with pytest.raises(ValueError, match="track list"):
+        manager.submit(JobRequest(
+            url="https://music.youtube.com/playlist?list=OLAK5uy_m6AcBqsu2DD0wP5mzdgt2uDoYMzqlCmPk",
+            playlist=True,
+        ))
     store.close()
 
 

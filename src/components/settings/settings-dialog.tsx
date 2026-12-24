@@ -4,6 +4,7 @@ import { toast } from "sonner"
 
 import { useDotrys } from "@/components/dotrys-provider"
 import { CookiesSection } from "@/components/settings/cookies-section"
+import { AppUpdateButton } from "@/components/updates/app-update-button"
 import { UpdateButton } from "@/components/updates/update-button"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -95,6 +96,10 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
         { label: "Python", value: system.python, ok: true },
       ]
     : []
+  const appUpdate = updates?.app
+  const appLatest = appUpdate?.latest ?? null
+  const appAvailable = Boolean(appUpdate?.available && appLatest)
+  const currentAppVersion = appUpdate?.current ?? system?.version ?? "0.1.0"
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -181,43 +186,68 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
                 <p className="eyebrow">Updates</p>
                 <UpdateButton showCheck />
               </div>
-              <div className="rounded-xl border bg-card p-3">
-                <div className="space-y-1.5 text-xs">
-                  {["yt-dlp", "yt-dlp-ejs"].map((packageName) => {
-                    const installed = updates?.installed[packageName]
-                    const latest = updates?.latest[packageName]
-                    const pending = updates?.updates.find((entry) => entry.package === packageName)
-                    return (
-                      <div key={packageName} className="flex items-center justify-between gap-3">
-                        <span className="font-medium">{packageName}</span>
-                        <span className="flex items-center gap-1.5 text-muted-foreground numeric">
-                          {installed ?? "not installed"}
-                          {latest ? <span>· latest {latest}</span> : null}
-                          <Badge
-                            variant={pending ? "outline" : "secondary"}
-                            className={pending ? "border-brand/60 bg-brand/15 text-foreground" : "text-muted-foreground"}
-                          >
-                            {pending ? "update" : latest ? "current" : "unknown"}
-                          </Badge>
-                        </span>
-                      </div>
-                    )
-                  })}
+              <div className="space-y-3">
+                <div className="rounded-xl border bg-card p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium">Dotrys app</p>
+                      <p className="mt-1 text-[0.6875rem] text-muted-foreground numeric">
+                        Installed v{currentAppVersion}
+                        {appLatest ? ` · latest v${appLatest}` : ""}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge
+                        variant={appAvailable ? "outline" : "secondary"}
+                        className={appAvailable ? "border-brand/60 bg-brand/15 text-foreground" : "text-muted-foreground"}
+                      >
+                        {appAvailable ? "update" : appLatest ? "up to date" : "unknown"}
+                      </Badge>
+                      <AppUpdateButton />
+                    </div>
+                  </div>
+                  {appUpdate?.error ? (
+                    <p className="mt-2 break-words text-[0.625rem] text-destructive">{appUpdate.error}</p>
+                  ) : null}
                 </div>
-                <div className="mt-2 border-t pt-2 text-[0.625rem] leading-relaxed text-muted-foreground">
-                  {updates?.checked_at ? `Last checked ${formatDateTime(updates.checked_at)}.` : "Not checked yet."}{" "}
-                  {system?.update_check_enabled
-                    ? `Automatic checks run every ${Math.round((system.update_interval ?? 21600) / 3600)} hour(s).`
-                    : "Automatic checks are disabled (DOTRYS_DISABLE_UPDATE_CHECK=1 or a test configuration)."}
+                <div className="rounded-xl border bg-card p-3">
+                  <div className="space-y-1.5 text-xs">
+                    {["yt-dlp", "yt-dlp-ejs"].map((packageName) => {
+                      const installed = updates?.installed[packageName]
+                      const latest = updates?.latest[packageName]
+                      const pending = updates?.updates.find((entry) => entry.package === packageName)
+                      return (
+                        <div key={packageName} className="flex items-center justify-between gap-3">
+                          <span className="font-medium">{packageName}</span>
+                          <span className="flex items-center gap-1.5 text-muted-foreground numeric">
+                            {installed ?? "not installed"}
+                            {latest ? <span>· latest {latest}</span> : null}
+                            <Badge
+                              variant={pending ? "outline" : "secondary"}
+                              className={pending ? "border-brand/60 bg-brand/15 text-foreground" : "text-muted-foreground"}
+                            >
+                              {pending ? "update" : latest ? "current" : "unknown"}
+                            </Badge>
+                          </span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                  <div className="mt-2 border-t pt-2 text-[0.625rem] leading-relaxed text-muted-foreground">
+                    {updates?.checked_at ? `Last checked ${formatDateTime(updates.checked_at)}.` : "Not checked yet."}{" "}
+                    {system?.update_check_enabled
+                      ? `Automatic app and package checks run every ${Math.round((system.update_interval ?? 21600) / 3600)} hour(s).`
+                      : "Automatic checks are disabled (DOTRYS_DISABLE_UPDATE_CHECK=1 or a test configuration)."}
+                  </div>
+                  {updates?.error ? (
+                    <p className="mt-2 break-words text-[0.625rem] text-destructive">{updates.error}</p>
+                  ) : null}
+                  {updates?.restart_required ? (
+                    <p className="mt-2 text-[0.625rem] font-medium text-success">
+                      Update installed. Restart Dotrys to load it. Container users should rebuild the image instead.
+                    </p>
+                  ) : null}
                 </div>
-                {updates?.error ? (
-                  <p className="mt-2 text-[0.625rem] text-destructive">{updates.error}</p>
-                ) : null}
-                {updates?.restart_required ? (
-                  <p className="mt-2 text-[0.625rem] font-medium text-success">
-                    Update installed. Restart Dotrys to load it. Container users should rebuild the image instead.
-                  </p>
-                ) : null}
               </div>
             </div>
             <div>

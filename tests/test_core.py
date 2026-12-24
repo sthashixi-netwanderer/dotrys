@@ -28,6 +28,27 @@ def test_defaults_and_schedule():
         JobRequest(url=job.url, quality="arbitrary syntax")
 
 
+def test_collection_ids_and_kinds():
+    job = JobRequest(
+        url="https://www.youtube.com/watch?v=abcdefghijk",
+        collection_id="OLAK5uy_m6AcBqsu2DD0wP5mzdgt2uDoYMzqlCmPk",
+        collection_kind="youtube-playlist",
+        collection_title="Album",
+        episode=1,
+    )
+    assert job.collection_kind == "youtube-playlist"
+    assert JobRequest(url=job.url, collection_id="7720847348070519826").collection_id
+    for invalid in ("../evil", "bad id", "a", "1" * 5, "1" * 26):
+        with pytest.raises(ValidationError):
+            JobRequest(url=job.url, collection_id=invalid)
+    with pytest.raises(ValidationError):
+        JobRequest(url=job.url, collection_kind="youtube-playlist")
+    with pytest.raises(ValidationError):
+        JobRequest(url=job.url, episode=1)
+    with pytest.raises(ValidationError):
+        JobRequest(url=job.url, collection_id="valid-id", collection_kind="unknown")
+
+
 @pytest.mark.parametrize("url", ["http://127.0.0.1/x", "http://[::1]/", "http://169.254.169.254/", "http://10.0.0.1/"])
 def test_private_network_blocked(url):
     with pytest.raises(ValueError, match="public"):

@@ -33,12 +33,16 @@ export function UpdateButton({ compact = false, showCheck = false }: UpdateButto
     setBusy(true)
     try {
       const state = await checkUpdates()
-      const notify = state.updates.length ? toast.success : toast.info
-      notify(
-        state.updates.length
-          ? `${state.updates.length} update${state.updates.length === 1 ? "" : "s"} available.`
-          : "Dotrys packages are up to date.",
-      )
+      const appVersion = state.app?.available ? state.app.latest : null
+      const packages = state.updates.length
+      if (appVersion || packages) {
+        const parts = []
+        if (appVersion) parts.push(`Dotrys v${appVersion}`)
+        if (packages) parts.push(`${packages} package${packages === 1 ? "" : "s"}`)
+        toast.success(`Update available: ${parts.join(", ")}.`)
+      } else {
+        toast.info("Dotrys and its packages are up to date.")
+      }
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : "Could not check for updates.")
     } finally {

@@ -308,11 +308,21 @@ def test_reveal_in_folder_highlights_file_or_opens_folder(tmp_path, monkeypatch)
 
 def test_updates_api(client):
     updater = client.app.state.updater
-    assert client.get("/api/updates").json()["updates"] == []
+    initial = client.get("/api/updates").json()
+    assert initial["updates"] == []
+    assert initial["app"]["current"]
     assert client.post("/api/updates/check").status_code == 403
     updater.fetch = lambda package: "9999.1.1"
+    updater.app_fetch = lambda: {
+        "version": "9999.0.0",
+        "name": "Dotrys v9999.0.0",
+        "url": "https://github.com/sthashixi-netwanderer/dotrys/releases/tag/v9999.0.0",
+        "published_at": None,
+    }
     checked = client.post("/api/updates/check", headers=HEADERS).json()
     assert {item["package"] for item in checked["updates"]} == {"yt-dlp", "yt-dlp-ejs"}
+    assert checked["app"]["available"] is True
+    assert checked["app"]["latest"] == "9999.0.0"
     updater.runner = lambda command: subprocess.CompletedProcess(command, 0, "updated", "")
     applied = client.post("/api/updates/apply", headers=HEADERS).json()
     assert applied["restart_required"] is True

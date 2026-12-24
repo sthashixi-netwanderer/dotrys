@@ -2,6 +2,7 @@ import { Minus, Square, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { useDotrys } from "@/components/dotrys-provider"
+import { AppUpdateButton } from "@/components/updates/app-update-button"
 import { UpdateButton } from "@/components/updates/update-button"
 import { cn } from "cn"
 
@@ -29,6 +30,7 @@ export function Titlebar({ className }: { className?: string }) {
         </span>
       </div>
       <div className="no-drag flex shrink-0 items-center gap-1">
+        <AppUpdateButton compact />
         <UpdateButton compact />
         {controls ? (
           <>

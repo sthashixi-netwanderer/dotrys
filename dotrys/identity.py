@@ -40,6 +40,9 @@ def keys_for_url(url: str) -> set[str]:
             match = re.match(r"/(?:shorts|embed|live)/([A-Za-z0-9_-]{6,20})", path)
             video = match.group(1) if match else None
         playlist = (query.get("list") or [None])[0]
+        if not playlist:
+            browse = re.search(r"/browse/((?:MPREb_|VL)[A-Za-z0-9_-]+)", path)
+            playlist = browse.group(1) if browse else None
         if video:
             keys.add(f"youtube:video:{video}")
         if playlist:

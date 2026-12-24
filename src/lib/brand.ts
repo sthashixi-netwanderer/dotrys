@@ -25,7 +25,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
-import type { DownloadMode, Job, JobStatus, Quality, SavedFile } from "./types"
+import type { CollectionInfo, CollectionKind, DownloadMode, Job, JobStatus, Quality, SavedFile } from "./types"
 
 export const BRAND = {
   name: "Dotrys",
@@ -213,6 +213,89 @@ export const YOUTUBE_DISCOVERY_SEEDS = [
   "technology",
   "comedy",
 ]
+
+const YOUTUBE_COLLECTION_HOSTS = new Set([
+  "youtube.com",
+  "www.youtube.com",
+  "m.youtube.com",
+  "music.youtube.com",
+])
+
+export interface CollectionCopy {
+  item: string
+  items: string
+  label: string
+  folder: string
+  eyebrow: string
+  fallbackTitle: string
+}
+
+export const COLLECTION_COPY: Record<CollectionKind, CollectionCopy> = {
+  "tiktok-shortdrama": {
+    item: "episode",
+    items: "episodes",
+    label: "Short drama collection",
+    folder: "Shared drama folder",
+    eyebrow: "One collection, every episode",
+    fallbackTitle: "Short drama",
+  },
+  "youtube-playlist": {
+    item: "track",
+    items: "tracks",
+    label: "Playlist collection",
+    folder: "Shared track folder",
+    eyebrow: "One collection, every track",
+    fallbackTitle: "Playlist",
+  },
+}
+
+export function collectionKindFor(id?: string | null, kind?: string | null): CollectionKind {
+  if (kind === "tiktok-shortdrama" || kind === "youtube-playlist") return kind
+  return id && /^\d+$/.test(id) ? "tiktok-shortdrama" : "youtube-playlist"
+}
+
+export function collectionCopyFor(id?: string | null, kind?: string | null): CollectionCopy {
+  return COLLECTION_COPY[collectionKindFor(id, kind)]
+}
+
+export function collectionIdOf(collection?: Pick<CollectionInfo, "collection_id" | "drama_id"> | null): string | null {
+  return collection?.collection_id ?? collection?.drama_id ?? null
+}
+
+export function isShortDramaUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value)
+    const host = parsed.hostname.toLowerCase()
+    return (
+      (host === "tiktok.com" || host.endsWith(".tiktok.com")) &&
+      /^\/shortdrama\//i.test(parsed.pathname)
+    )
+  } catch {
+    return false
+  }
+}
+
+export function isYouTubePlaylistUrl(value: string): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    return false
+  }
+  if (!YOUTUBE_COLLECTION_HOSTS.has(parsed.hostname.toLowerCase())) return false
+  const list = parsed.searchParams.get("list")
+  if (list && /^[A-Za-z0-9_-]{2,64}$/.test(list)) return true
+  return /^\/(?:playlist|sets)(?:\/|$)|^\/browse\/(?:MPREb_|VL)/i.test(parsed.pathname)
+}
+
+export function looksLikePlaylistUrl(value: string): boolean {
+  return /[?&]list=|\/playlist(?:\/|\?|$)|\/sets\/|\/album\/|\/browse\/(?:MPREb_|VL)/i.test(value)
+}
+
+export function collectionItemLabel(job: Pick<Job, "collection_id" | "collection_kind">, index: number): string {
+  const copy = collectionCopyFor(job.collection_id, job.collection_kind)
+  return `${copy.item[0].toUpperCase()}${copy.item.slice(1)} ${index}`
+}
 
 export function matchesView(job: Job, view: ViewId): boolean {
   switch (view) {

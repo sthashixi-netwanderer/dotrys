@@ -27,6 +27,7 @@ import { QuickAdd } from "@/components/downloads/quick-add"
 import { StatsGrid } from "@/components/downloads/stats-grid"
 import { SettingsDialog } from "@/components/settings/settings-dialog"
 import { SitesDialog } from "@/components/sites/sites-dialog"
+import { AppUpdatePrompt } from "@/components/updates/app-update-prompt"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -280,6 +281,7 @@ export function App() {
         onOpenChange={(open) => !open && setDiscover(null)}
         youtubeInitialQuery={youtubeSeed}
       />
+      <AppUpdatePrompt />
       <Toaster position="bottom-right" closeButton richColors />
     </TooltipProvider>
   )

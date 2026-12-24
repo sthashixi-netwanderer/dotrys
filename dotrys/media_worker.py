@@ -86,6 +86,37 @@ def numeric(value):
     return value if isinstance(value, (int, float)) and math.isfinite(value) else None
 
 
+def collection_result(info: dict) -> dict:
+    """Normalize a flat yt-dlp playlist/album page into safe queue entries."""
+    entries = []
+    for entry in info.get("entries") or []:
+        if not entry or entry.get("entries"):
+            continue
+        title = str(entry.get("title") or "").strip() or "Untitled track"
+        identifier = entry.get("id")
+        url = entry.get("webpage_url") or entry.get("url")
+        if (isinstance(identifier, str) and re.fullmatch(r"[A-Za-z0-9_-]{6,20}", identifier)
+                and str(entry.get("ie_key") or "").startswith("Youtube")):
+            url = f"https://www.youtube.com/watch?v={identifier}"
+        if not url or not str(url).startswith(("http://", "https://")):
+            continue
+        entries.append({
+            "index": len(entries) + 1,
+            "title": title[:500],
+            "url": str(url)[:4096],
+        })
+    if not entries:
+        raise ValueError("No tracks were found for this playlist or album")
+    count = numeric(info.get("playlist_count"))
+    return {
+        "title": str(info.get("title") or "YouTube playlist")[:500],
+        "playlist_id": str(info.get("id") or "")[:100] or None,
+        "playlist_count": int(count) if count and count >= len(entries) else len(entries),
+        "extractor": info.get("extractor_key"),
+        "entries": entries,
+    }
+
+
 def main() -> None:
     _parent_death_guard()
     import yt_dlp
@@ -131,11 +162,23 @@ def main() -> None:
                 "engine": "media", "title": str(info.get("title") or "Untitled media")[:500],
                 "duration": numeric(info.get("duration")), "extractor": info.get("extractor_key"),
                 "playlist_count": info.get("playlist_count") or (len(entries) if entries else None),
-                "formats": [{"id": f.get("format_id"), "ext": f.get("ext"),
-                             "height": f.get("height"), "note": f.get("format_note"),
+                "formats": [{"id": f.get("format_id"), "ext": f.get("ext"), "height": f.get("height"),
+                             "note": f.get("format_note"),
                              "size": numeric(f.get("filesize") or f.get("filesize_approx"))}
                             for f in formats[-40:] if not f.get("has_drm")],
             })
+            return
+
+        if payload["command"] == "collection":
+            from .collections import MAX_COLLECTION_ITEMS
+            limit = MAX_COLLECTION_ITEMS
+            options.update(skip_download=True, extract_flat="in_playlist", lazy_playlist=False,
+                           playlistend=limit, playlist_items=f"1:{limit}", noplaylist=False)
+            with yt_dlp.YoutubeDL(options) as ydl:
+                info = ydl.extract_info(job["url"], download=False)
+            if not info:
+                raise ValueError("No playlist or album was found")
+            emit("result", data=collection_result(info))
             return
 
         if payload["command"] == "search":

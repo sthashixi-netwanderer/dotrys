@@ -17,7 +17,13 @@ from urllib.parse import urlsplit
 from yt_dlp.extractor import gen_extractor_classes
 
 from .config import Config
-from .collections import is_shortdrama, resolve_shortdrama
+from .collections import (
+    collection_kind_for,
+    is_shortdrama,
+    is_youtube_collection,
+    resolve_shortdrama,
+    youtube_playlist_id,
+)
 from .direct import DownloadStopped, probe_direct
 from .security import safe_filename, validate_public_url
 
@@ -58,7 +64,10 @@ def media_options(job: dict, folder: Path, config: Config, attempt: int = 0) -> 
         raise ValueError("FFmpeg is required for MP3 extraction. Install it and retry.")
     template = "%(title).150B [%(id)s].%(ext)s"
     if job.get("episode"):
-        template = f"Episode {int(job['episode']):03d} - " + template
+        prefix = "Track" if collection_kind_for(
+            job.get("collection_id"), job.get("collection_kind")
+        ) == "youtube-playlist" else "Episode"
+        template = f"{prefix} {int(job['episode']):03d} - " + template
     if job.get("filename"):
         stem = safe_filename(Path(job["filename"]).stem).replace("%", "%%")
         template = stem + " [%(id)s].%(ext)s"
@@ -227,10 +236,54 @@ def worker_payload(command: str, job: dict, folder: Path, config: Config) -> dic
                        "proxy": config.proxy, "cookie_file": str(cookie_file) if cookie_file else None}}
 
 
+def resolve_youtube_collection(url: str, config: Config) -> dict:
+    """Resolve a YouTube playlist or album into individual track entries."""
+    validate_public_url(url, config.allow_private_network)
+    payload = worker_payload(
+        "collection",
+        {"url": url, "quality": "best", "playlist": True},
+        config.download_dir,
+        config,
+    )
+    result = run_worker(payload, threading.Event(), lambda event: None, timeout=config.probe_timeout)
+    entries = result.get("entries") or []
+    if not entries:
+        raise ValueError("No tracks were found for this playlist or album")
+    collection_id = result.get("playlist_id") or youtube_playlist_id(url)
+    if not collection_id:
+        raise ValueError("Could not identify this YouTube playlist or album")
+    count = result.get("playlist_count")
+    if not isinstance(count, int) or count < len(entries):
+        count = len(entries)
+    message = None
+    if count > len(entries):
+        message = f"Showing the first {len(entries)} of {count} tracks."
+    host = ""
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        pass
+    extractor = "YouTube Music" if host == "music.youtube.com" else "YouTube"
+    return {
+        "engine": "media",
+        "title": str(result.get("title") or "YouTube playlist")[:500],
+        "extractor": extractor,
+        "collection": {
+            "kind": "youtube-playlist",
+            "collection_id": collection_id,
+            "entries": entries,
+            "episode_count": count,
+            "message": message,
+        },
+    }
+
+
 def probe(url: str, config: Config, mode: str = "auto", playlist: bool = False) -> dict:
     validate_public_url(url, config.allow_private_network)
     if is_shortdrama(url):
         return resolve_shortdrama(url, config)
+    if playlist and is_youtube_collection(url):
+        return resolve_youtube_collection(url, config)
     engine = choose_engine(url, mode)
     if engine == "file":
         return probe_direct(url, lambda u: validate_public_url(u, config.allow_private_network), config.proxy)

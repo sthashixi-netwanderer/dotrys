@@ -125,9 +125,14 @@ npm run electron:dev
 - Handles ordinary HTTP/HTTPS files separately: validated redirect following,
   streaming writes, bounded retries, partial-file persistence and range resume.
 - Supports best quality, up-to 4K/1080p/720p/480p, MP3, available subtitles,
-  optional playlists from YouTube and every yt-dlp-supported site (up to 100
-  items), and up to 50 submitted URLs at once. Playlist links get an explicit
-  hint, and inspection reports the playlist count when enabled.
+  playlists and albums from YouTube Music, YouTube and every yt-dlp-supported
+  site (up to 100 items), and up to 50 submitted URLs at once. Playlist and
+  album links are detected automatically and include every item by default;
+  turn off **Include playlist** to save only the first item, and inspection
+  reports the playlist count.
+- YouTube Music and YouTube playlist/album links sync their full track list
+  automatically (up to 200 tracks) into a selectable picker, then queue each
+  selected track as its own download sharing one playlist collection and folder.
 - Stores a durable queue in SQLite with pause, resume, cancel, retry, priority,
   scheduled starts, 1–8 concurrent jobs and optional per-job/global speed limits.
 - Automatically retries transient network errors and YouTube bot-check failures
@@ -151,12 +156,13 @@ npm run electron:dev
   Playwright extra) or fetches a drama by link/ID; YouTube performs a real free
   search. Both hide items already in your queue or history and hand new results
   to the download dialog.
-- Groups downloads that belong to the same short-drama collection into one row
-  with aggregate progress; **Details** opens every episode with its own controls.
+- Groups downloads that belong to the same short-drama or playlist collection
+  into one row with aggregate progress; **Details** opens every episode or
+  track with its own controls.
 - Keeps ordinary jobs in their own readable output directory (title plus short
-  id), while short-drama episodes of one title share a single drama folder and
-  are labelled `Episode 001`, `Episode 002`, etc. Removing history **keeps
-  downloaded and partial files on disk**.
+  id), while short-drama episodes and playlist tracks share a collection folder
+  and are labelled `Episode 001`, `Episode 002`, … or `Track 001`, `Track 002`,
+  …. Removing history **keeps downloaded and partial files on disk**.
 - In the Electron desktop app, closing the window keeps Dotrys in the system
   tray by default; this can be turned off in Settings.
 
@@ -226,7 +232,7 @@ Environment variables are read at startup, not set by API requests:
 | `DOTRYS_COOKIE_FILE` | unset | Existing Netscape cookies file for yt-dlp |
 | `DOTRYS_PROXY` | unset | Explicit HTTP/HTTPS proxy URL for transfers/probes |
 | `DOTRYS_ALLOW_PRIVATE_NETWORK` | `0` | Set to `1` to permit local/private source URLs |
-| `DOTRYS_DISABLE_UPDATE_CHECK` | `0` | Set to `1` to disable periodic yt-dlp update checks |
+| `DOTRYS_DISABLE_UPDATE_CHECK` | `0` | Set to `1` to disable automatic app-release and yt-dlp update checks |
 | `DOTRYS_UPDATE_INTERVAL` | `21600` | Seconds between automatic update checks (minimum 60) |
 | `DOTRYS_DISCOVERY_BROWSER` | Playwright Chromium | Chromium executable used for TikTok catalog browsing |
 | `DOTRYS_DEV_ORIGIN` | unset | Explicit loopback Vite origin, e.g. `http://127.0.0.1:5173` |
@@ -271,6 +277,16 @@ Do not use `docker compose down -v` unless you intend to delete the volumes.
 Container startup uses the same application lock and queue recovery. The
 provided Docker files must be built and tested on a host with a running Docker
 daemon.
+
+## App updates
+
+Dotrys checks GitHub Releases for a newer app release at startup and every six
+hours (`DOTRYS_DISABLE_UPDATE_CHECK=1` opts out; `DOTRYS_UPDATE_INTERVAL` changes
+the period). When a newer `vX.Y.Z` release is published, a prompt offers
+**Download update** (opens the GitHub release page in your browser) or **Not
+now**; dismissing hides that prompt for that version while the titlebar
+**Update vX.Y.Z** button and **Settings → Updates** keep the release available.
+The same check can be triggered manually with **Check now** in Settings.
 
 ## Updating yt-dlp
 

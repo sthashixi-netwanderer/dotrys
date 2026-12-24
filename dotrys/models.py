@@ -1,11 +1,14 @@
 """Validated public contracts. No raw downloader flags are accepted."""
 
+import re
 from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .security import safe_filename, validate_url
+
+COLLECTION_ID = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
 
 
 class JobRequest(BaseModel):
@@ -20,7 +23,8 @@ class JobRequest(BaseModel):
     rate_limit: int | None = Field(default=None, ge=0, le=1_000_000_000)
     priority: int = Field(default=0, ge=-10, le=10)
     scheduled_at: datetime | None = None
-    collection_id: str | None = Field(default=None, pattern=r"^\d{6,25}$")
+    collection_id: str | None = None
+    collection_kind: Literal["tiktok-shortdrama", "youtube-playlist"] | None = None
     collection_title: str | None = Field(default=None, max_length=300)
     episode: int | None = Field(default=None, ge=1, le=200)
 
@@ -45,10 +49,21 @@ class JobRequest(BaseModel):
             raise ValueError("Scheduled time must include a timezone")
         return value.astimezone(UTC) if value else None
 
+    @field_validator("collection_id")
+    @classmethod
+    def collection_id_valid(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not COLLECTION_ID.fullmatch(value) or (value.isdigit() and not 6 <= len(value) <= 25):
+            raise ValueError("Invalid collection id")
+        return value
+
     @model_validator(mode="after")
     def collection_consistent(self):
         if self.episode is not None and not self.collection_id:
             raise ValueError("An episode number requires a collection id")
+        if self.collection_kind is not None and not self.collection_id:
+            raise ValueError("A collection kind requires a collection id")
         return self
 
 

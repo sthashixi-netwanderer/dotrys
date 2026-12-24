@@ -11,15 +11,20 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
+from . import __version__
 from .config import Config
 
 TRACKED_PACKAGES = ("yt-dlp", "yt-dlp-ejs")
 PYPI_URL = "https://pypi.org/pypi/{package}/json"
+APP_REPOSITORY = "sthashixi-netwanderer/dotrys"
+APP_RELEASE_URL = f"https://api.github.com/repos/{APP_REPOSITORY}/releases/latest"
 VERSION_PATTERN = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,60}$")
-USER_AGENT = "Dotrys/0.1 update-check"
+APP_TAG_PATTERN = re.compile(r"^v?([0-9][0-9A-Za-z.+-]{0,60})$")
+USER_AGENT = f"Dotrys/{__version__} update-check"
 
 
 def version_key(version: str) -> tuple[int, ...]:
@@ -54,6 +59,36 @@ def fetch_latest(package: str) -> str:
     return latest
 
 
+def fetch_latest_release() -> dict[str, Any]:
+    """Read the latest published Dotrys desktop release from GitHub."""
+    response = httpx.get(
+        APP_RELEASE_URL,
+        timeout=8,
+        follow_redirects=True,
+        headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"},
+    )
+    response.raise_for_status()
+    data = response.json()
+    if not isinstance(data, dict):
+        raise ValueError("GitHub returned an invalid release")
+    tag = data.get("tag_name")
+    match = APP_TAG_PATTERN.fullmatch(tag) if isinstance(tag, str) else None
+    if not match:
+        raise ValueError("GitHub returned an invalid release tag")
+    html_url = data.get("html_url")
+    if not isinstance(html_url, str) or not html_url.startswith(f"https://github.com/{APP_REPOSITORY}/releases/"):
+        html_url = f"https://github.com/{APP_REPOSITORY}/releases/tag/{quote(tag, safe='')}"
+    name = data.get("name")
+    published_at = data.get("published_at")
+    return {
+        "version": match.group(1),
+        "tag": tag,
+        "name": name[:200] if isinstance(name, str) and name.strip() else f"Dotrys {tag}",
+        "url": html_url,
+        "published_at": published_at if isinstance(published_at, str) else None,
+    }
+
+
 def _uv_project_root() -> Path | None:
     for root in (Path.cwd(), Path(sys.prefix).parent):
         if (root / "pyproject.toml").is_file() and (root / "uv.lock").is_file():
@@ -86,10 +121,16 @@ class UpdateChecker:
         runner: Callable[[list[str]], subprocess.CompletedProcess] | None = None,
         installed: dict[str, str | None] | None = None,
         interval: float | None = None,
+        current_version: str | None = None,
+        app_fetch: Callable[[], dict[str, Any]] | None = None,
     ):
         self.config = config
         self.fetch = fetch or fetch_latest
         self.runner = runner or self._run_command
+        # A custom package fetch is usually a test double, so only default to
+        # the network release check when production defaults are in use.
+        self.app_fetch = app_fetch if app_fetch is not None else (fetch_latest_release if fetch is None else None)
+        self.current_version = current_version or __version__
         self.interval = interval if interval is not None else config.update_interval
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
@@ -104,6 +145,16 @@ class UpdateChecker:
             "applying": False,
             "restart_required": False,
             "last_result": None,
+            "app": {
+                "current": self.current_version,
+                "latest": None,
+                "available": False,
+                "name": None,
+                "url": None,
+                "published_at": None,
+                "checked_at": None,
+                "error": None,
+            },
         }
 
     def start(self) -> None:
@@ -120,7 +171,8 @@ class UpdateChecker:
     def _loop(self) -> None:
         while not self.stop_event.is_set():
             self.check()
-            delay = self.interval if not self.state["error"] else min(self.interval, 900)
+            failed = bool(self.state["error"] or self.state["app"]["error"])
+            delay = self.interval if not failed else min(self.interval, 900)
             self.stop_event.wait(delay)
 
     def snapshot(self) -> dict:
@@ -141,15 +193,49 @@ class UpdateChecker:
                 latest[package] = self.fetch(package)
         except Exception as exc:  # Network, HTTP, JSON, or validation failure.
             error = str(exc)[:500] or exc.__class__.__name__
+        release: dict[str, Any] | None = None
+        release_error = None
+        if self.app_fetch is not None:
+            try:
+                candidate = self.app_fetch()
+                version = candidate.get("version")
+                url = candidate.get("url")
+                if not isinstance(version, str) or not VERSION_PATTERN.fullmatch(version):
+                    raise ValueError("GitHub returned an invalid release version")
+                if not isinstance(url, str) or not url.startswith(f"https://github.com/{APP_REPOSITORY}/releases/"):
+                    raise ValueError("GitHub returned an invalid release URL")
+                release = {
+                    "version": version,
+                    "name": candidate.get("name") if isinstance(candidate.get("name"), str) else f"Dotrys v{version}",
+                    "url": url,
+                    "published_at": candidate.get("published_at")
+                    if isinstance(candidate.get("published_at"), str) else None,
+                }
+            except Exception as exc:
+                release_error = str(exc)[:500] or exc.__class__.__name__
+        checked_at = datetime.now(UTC).isoformat()
         with self.lock:
-            self.state.update(checking=False, checked_at=datetime.now(UTC).isoformat(), latest=latest,
-                              error=error)
+            self.state.update(checking=False, checked_at=checked_at, latest=latest, error=error)
             self.state["updates"] = [
                 {"package": package, "installed": self.state["installed"].get(package),
                  "latest": version}
                 for package, version in latest.items()
                 if is_newer(version, self.state["installed"].get(package))
             ]
+            if self.app_fetch is not None:
+                app = self.state["app"]
+                if release_error is not None:
+                    app.update(checked_at=checked_at, error=release_error)
+                elif release is not None:
+                    app.update(
+                        checked_at=checked_at,
+                        error=None,
+                        latest=release["version"],
+                        available=is_newer(release["version"], self.current_version),
+                        name=release["name"],
+                        url=release["url"],
+                        published_at=release["published_at"],
+                    )
             return copy.deepcopy(self.state)
 
     def apply(self) -> dict:

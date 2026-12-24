@@ -27,7 +27,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { api } from "@/lib/api"
-import type { DiscoverId } from "@/lib/brand"
+import { collectionIdOf, collectionKindFor, type DiscoverId } from "@/lib/brand"
 import { formatMediaDuration } from "@/lib/format"
 import { downloadedKeys, isDownloaded } from "@/lib/identity"
 import type { TikTokDrama, YouTubeVideo } from "@/lib/types"
@@ -200,12 +200,14 @@ function TikTokPanel() {
         toast.info("All episodes of this drama are already in your downloads.")
         return
       }
+      const collectionId = collectionIdOf(collection) ?? drama.id
       const { added, failures } = await createJobs(
         fresh.map((entry) => ({
           url: entry.url,
           mode: "media",
           quality: "best",
-          collection_id: collection?.drama_id ?? drama.id,
+          collection_id: collectionId,
+          collection_kind: collectionKindFor(collectionId, collection?.kind),
           collection_title: info.title,
           episode: entry.index,
         }))
