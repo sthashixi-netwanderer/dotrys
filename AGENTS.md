@@ -44,11 +44,11 @@ The browser suite must pass at both desktop and mobile widths.
 ## Packaging, versioning and releases
 
 - The app version lives in `package.json` and must be mirrored in
-  `pyproject.toml`, the root `package.json`/`packages[""]` entries in
-  `package-lock.json`, and the `dotrys` package in `uv.lock`. Bump all four
-  together. The current app version is **0.1.0**; release tags use `vX.Y.Z`
-  (first release: `v0.1.0`) and must match the app version.
-  `scripts/release_notes.py` validates that all four files agree and that the
+  `pyproject.toml`, `dotrys/__init__.py`, the root `package.json`/`packages[""]`
+  entries in `package-lock.json`, and the `dotrys` package in `uv.lock`. Bump
+  all of them together. The current app version is **0.1.1**; release tags use
+  `vX.Y.Z` (first release: `v0.1.0`) and must match the app version.
+  `scripts/release_notes.py` validates that all of them agree and that the
   tag matches before rendering notes.
 - Release workflow: after bumping the version and refreshing `uv lock` /
   `npm install --package-lock-only --ignore-scripts`, commit to `main`, tag

@@ -1,7 +1,7 @@
 {
   "name": "dotrys",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Dotrys desktop shell and shadcn/ui renderer for the local Python download engine.",
   "main": "electron/main.cjs",
   "type": "module",

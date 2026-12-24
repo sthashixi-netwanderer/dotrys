@@ -44,9 +44,13 @@ def app_version() -> str:
         ),
         "",
     )
+    init_text = (ROOT / "dotrys" / "__init__.py").read_text(encoding="utf-8")
+    init_match = re.search(r'^__version__\s*=\s*"([^"]+)"', init_text, re.MULTILINE)
+    init_version = init_match.group(1).strip() if init_match else ""
     versions = {
         "package.json": version,
         "pyproject.toml": python_version,
+        "dotrys/__init__.py": init_version,
         "package-lock.json": npm_lock_version,
         'package-lock.json packages[""]': npm_root_version,
         "uv.lock": uv_version,
