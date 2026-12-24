@@ -27,6 +27,16 @@ def wait_for(store, job_id, statuses, timeout=20):
     raise AssertionError(f"Timed out waiting for {statuses}: {store.get(job_id)}")
 
 
+def settled_job_folder(manager, job_id, timeout=5):
+    """Wait out post-completion folder promotion before reading files."""
+    deadline = time.monotonic() + timeout
+    folder = manager.job_folder(job_id)
+    while folder.name == job_id and time.monotonic() < deadline:
+        time.sleep(0.03)
+        folder = manager.job_folder(job_id)
+    return folder
+
+
 def test_engine_routing():
     assert choose_engine("https://www.youtube.com/shorts/abcdefghijk", "auto") == "media"
     assert choose_engine("https://www.tiktok.com/@someone/video/1234567890123456789", "auto") == "media"
@@ -80,7 +90,7 @@ def test_scheduler_downloads_and_persists(http_source, engine):
     done = wait_for(store, job["id"], {"completed", "failed"})
     assert done["status"] == "completed", done["error"]
     assert done["engine"] == "file"
-    files = list(manager.job_folder(job["id"]).glob("*.bin"))
+    files = list(settled_job_folder(manager, job["id"]).glob("*.bin"))
     assert files[0].read_bytes() == http_source["payload"]
 
 
@@ -137,7 +147,7 @@ def test_probe_and_real_ytdlp_download(http_source, engine):
     done = wait_for(store, job["id"], {"completed", "failed"}, timeout=30)
     assert done["status"] == "completed", done["error"]
     assert done["thumbnail_url"] == http_source["url"] + "/thumb.png"
-    files = list(manager.job_folder(job["id"]).glob("*.mp4"))
+    files = list(settled_job_folder(manager, job["id"]).glob("*.mp4"))
     assert len(files) == 1
     assert files[0].read_bytes() == http_source["video"].read_bytes()
 
@@ -160,12 +170,7 @@ def test_transient_direct_failure_retries_automatically(http_source, engine, mon
     assert done["status"] == "completed", done["error"]
     assert done["auto_retries"] == 1
     assert http_source["counts"]["/flaky"] == 5
-    deadline = time.monotonic() + 5
-    folder = manager.job_folder(job["id"])
-    while folder.name == job["id"] and time.monotonic() < deadline:
-        time.sleep(0.03)
-        folder = manager.job_folder(job["id"])
-    assert (folder / "flaky").read_bytes() == http_source["payload"]
+    assert (settled_job_folder(manager, job["id"]) / "flaky").read_bytes() == http_source["payload"]
 
 
 def test_automatic_retries_are_bounded(http_source, engine, monkeypatch):
@@ -325,7 +330,7 @@ def test_real_media_presets(http_source, engine, quality):
     done = wait_for(store, job["id"], {"completed", "failed"}, timeout=30)
     assert done["status"] == "completed", done["error"]
     suffix = ".mp3" if quality == "audio" else ".mp4"
-    files = list(manager.job_folder(job["id"]).glob("*" + suffix))
+    files = list(settled_job_folder(manager, job["id"]).glob("*" + suffix))
     assert files and files[0].stat().st_size > 100
 
 
@@ -336,7 +341,7 @@ def test_real_media_playlist(http_source, engine):
     job = manager.submit(JobRequest(url=http_source["url"] + "/playlist", mode="media", playlist=True))
     done = wait_for(store, job["id"], {"completed", "failed"}, timeout=30)
     assert done["status"] == "completed", done["error"]
-    files = list(manager.job_folder(job["id"]).glob("*.mp4"))
+    files = list(settled_job_folder(manager, job["id"]).glob("*.mp4"))
     assert len(files) == 2
 
 
@@ -464,7 +469,7 @@ def test_playlist_requires_opt_in(http_source, engine):
     job = manager.submit(JobRequest(url=http_source["url"] + "/playlist", mode="media"))
     done = wait_for(store, job["id"], {"completed", "failed"}, timeout=30)
     assert done["status"] == "completed", done["error"]
-    assert len(list(manager.job_folder(job["id"]).glob("*.mp4"))) == 1
+    assert len(list(settled_job_folder(manager, job["id"]).glob("*.mp4"))) == 1
 
 
 def test_archived_playlist_retry_completes(http_source, tmp_path):
@@ -598,11 +603,7 @@ def test_completed_folder_matches_download_title(http_source, engine):
     job = manager.submit(JobRequest(url=http_source["url"] + "/file"))
     done = wait_for(store, job["id"], {"completed", "failed"})
     assert done["status"] == "completed", done["error"]
-    deadline = time.monotonic() + 5
-    folder = manager.job_folder(job["id"])
-    while folder.name == job["id"] and time.monotonic() < deadline:
-        time.sleep(0.03)
-        folder = manager.job_folder(job["id"])
+    folder = settled_job_folder(manager, job["id"])
     assert folder.name != job["id"]
     assert folder.name.startswith("sample.bin [")
     assert folder.name.endswith("]")
