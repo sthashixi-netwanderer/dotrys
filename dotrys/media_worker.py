@@ -4,6 +4,7 @@ import io
 import json
 import math
 import os
+import re
 import signal
 import sys
 from pathlib import Path
@@ -40,14 +41,45 @@ def emit(kind: str, **values) -> None:
 
 
 class QuietLogger:
+    """Keep yt-dlp output off stdout; remember actionable cookie rotation notices."""
+
+    def __init__(self):
+        self.cookie_rotation = False
+
     def debug(self, message):
         pass
 
     def warning(self, message):
-        pass
+        text = str(message).casefold()
+        if "cookies are no longer valid" in text or "cookies have likely been rotated" in text \
+                or "cookies are invalid" in text or "been rotated in the browser" in text:
+            self.cookie_rotation = True
 
     def error(self, message):
         pass
+
+
+_COOKIE_GUIDANCE = re.compile(r"not a bot|sign in to confirm|login required|--cookies", re.I)
+
+
+def error_message(exc: Exception, logger: QuietLogger | None = None) -> str:
+    message = str(exc).strip()
+    if getattr(logger, "cookie_rotation", False):
+        guidance = (
+            "YouTube rotated or invalidated the saved cookies. Open Settings → Cookies "
+            "and paste a fresh cookies.txt export from a signed-in browser, then retry."
+        )
+    elif _COOKIE_GUIDANCE.search(message):
+        guidance = (
+            "Saved site cookies were included in this attempt. If the check persists, open "
+            "Settings → Cookies and paste a fresh cookies.txt export from a signed-in browser."
+        )
+    else:
+        guidance = None
+    if guidance:
+        base = message[:1600].rstrip()
+        message = f"{base}\n\n{guidance}" if base else guidance
+    return message[:2000]
 
 
 def numeric(value):
@@ -61,6 +93,7 @@ def main() -> None:
     from .config import Config
     from .media import media_options
 
+    logger = QuietLogger()
     try:
         payload = json.load(sys.stdin)
         job, folder = payload["job"], Path(payload["folder"])
@@ -68,12 +101,21 @@ def main() -> None:
         config = Config(Path(config_values["data_dir"]), Path(config_values["download_dir"]),
                         proxy=config_values.get("proxy"),
                         cookie_file=Path(config_values["cookie_file"]) if config_values.get("cookie_file") else None)
-        options = media_options(job, folder, config)
-        if config.effective_cookie_file:
+        attempt = payload.get("attempt", 0)
+        if not isinstance(attempt, int) or attempt < 0:
+            attempt = 0
+        options = media_options(job, folder, config, attempt=attempt)
+        cookie_file = config.effective_cookie_file
+        if cookie_file:
             # yt-dlp persists cookie jars on close. Give each subprocess a private
             # in-memory stream, never a shared or operator-owned writable file.
-            options["cookiefile"] = io.StringIO(config.effective_cookie_file.read_text(encoding="utf-8"))
-        options["logger"] = QuietLogger()
+            try:
+                cookie_text = cookie_file.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                cookie_text = ""
+            if cookie_text:
+                options["cookiefile"] = io.StringIO(cookie_text)
+        options["logger"] = logger
         if payload["command"] == "probe":
             playlist_mode = bool(job.get("playlist"))
             options.update(skip_download=True, extract_flat="in_playlist", lazy_playlist=False,
@@ -169,7 +211,7 @@ def main() -> None:
             # a successful retry, not an empty source.
         emit("result", data={"title": str(info.get("title") or job["url"])[:500]})
     except Exception as exc:
-        emit("error", message=str(exc)[:2000])
+        emit("error", message=error_message(exc, logger))
         raise SystemExit(1) from None
 
 

@@ -79,6 +79,25 @@ def test_store_persistence_transitions_and_recovery(tmp_path):
     store.close()
 
 
+def test_retry_state_resets_and_resume_clears_retry_schedule(tmp_path):
+    store = Store(tmp_path / "queue.db")
+    job = store.create(JobRequest(url="https://example.com/file"))
+    assert job["auto_retries"] == 0
+    assert job["retry_at"] is None
+    store.update(job["id"], status="queued", auto_retries=2, retry_at="2026-01-01T00:00:00+00:00")
+    paused = store.transition(job["id"], "pause")
+    assert paused["status"] == "paused"
+    resumed = store.transition(job["id"], "resume")
+    assert resumed["status"] == "queued"
+    assert resumed["retry_at"] is None
+    store.update(job["id"], status="failed", auto_retries=2, retry_at="2026-01-01T00:00:00+00:00")
+    retried = store.transition(job["id"], "retry")
+    assert retried["status"] == "queued"
+    assert retried["auto_retries"] == 0
+    assert retried["retry_at"] is None
+    store.close()
+
+
 def test_settings_persist_and_validate(tmp_path):
     store = Store(tmp_path / "queue.db")
     assert store.settings()["max_concurrent"] == 3

@@ -130,6 +130,8 @@ npm run electron:dev
   hint, and inspection reports the playlist count when enabled.
 - Stores a durable queue in SQLite with pause, resume, cancel, retry, priority,
   scheduled starts, 1–8 concurrent jobs and optional per-job/global speed limits.
+- Automatically retries transient network errors and YouTube bot-check failures
+  with bounded backoff; permanent errors such as 404 fail immediately.
 - Bulk queue controls: pause all, resume all, stop all, and delete all stopped
   history, with confirmation before destructive actions.
 - Provides search, filters, sorting, per-stream progress, file attachments,
@@ -246,7 +248,8 @@ by domain, so YouTube and TikTok cookies coexist; the environment file takes
 precedence. UI-saved cookies live in the data directory as mode `0600`, are never
 shown again, and can be removed in Settings. A failed YouTube bot-check row has
 an **Add site cookies** shortcut to that section. Each worker reads a private
-in-memory cookie jar; the source file is not modified. Dotrys neither extracts
+in-memory cookie jar, and every attempt re-reads the saved file so updates take
+effect without a restart; the source file is not modified. Dotrys neither extracts
 browser cookies nor accepts passwords in URLs. Do not commit or share cookie
 files. Authentication may expire and some sites still need configuration not
 exposed by this application. Direct jobs do not currently expose custom auth

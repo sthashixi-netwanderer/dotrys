@@ -31,6 +31,8 @@ export interface Job {
   error: string | null
   engine: "media" | "file" | null
   current_item: string | null
+  auto_retries?: number
+  retry_at?: string | null
   thumbnail_url?: string | null
   collection_id?: string | null
   collection_title?: string | null

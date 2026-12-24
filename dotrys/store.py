@@ -35,7 +35,7 @@ class Store:
                 self._archive(job)
         for job in existing:
             if job["status"] in RUNNING:
-                self.update(job["id"], status="paused", speed=0, eta=None,
+                self.update(job["id"], status="paused", speed=0, eta=None, retry_at=None,
                             error="Interrupted by application restart. Resume when ready.")
 
     def _archive(self, job: dict) -> None:
@@ -68,10 +68,17 @@ class Store:
         job = {**request.model_dump(mode="json"), "id": job_id, "folder": job_id, "status": "queued",
                "title": request.filename or request.url, "downloaded": 0, "total": None,
                "speed": 0, "eta": None, "error": None, "engine": None,
+               "auto_retries": 0, "retry_at": None,
                "created_at": now, "updated_at": now, "completed_at": None, "current_item": None}
         with self.lock, self.db:
             self.db.execute("INSERT INTO jobs VALUES (?, ?)", (job["id"], json.dumps(job)))
             self._archive(job)
+        return job
+
+    @staticmethod
+    def _normalize(job: dict) -> dict:
+        job.setdefault("auto_retries", 0)
+        job.setdefault("retry_at", None)
         return job
 
     def get(self, job_id: str) -> dict:
@@ -79,12 +86,12 @@ class Store:
             row = self.db.execute("SELECT payload FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if not row:
             raise KeyError(job_id)
-        return json.loads(row[0])
+        return self._normalize(json.loads(row[0]))
 
     def list(self) -> list[dict]:
         with self.lock:
             rows = self.db.execute("SELECT payload FROM jobs ORDER BY rowid DESC").fetchall()
-        return [json.loads(row[0]) for row in rows]
+        return [self._normalize(json.loads(row[0])) for row in rows]
 
     def update(self, job_id: str, **fields) -> dict:
         with self.lock, self.db:
@@ -104,7 +111,11 @@ class Store:
             }
             if action not in allowed or job["status"] not in allowed[action][0]:
                 raise ValueError(f"Cannot {action} a {job['status']} download")
-            return self.update(job_id, status=allowed[action][1], speed=0, eta=None, error=None)
+            fields = {"status": allowed[action][1], "speed": 0, "eta": None, "error": None,
+                      "retry_at": None}
+            if action == "retry":
+                fields["auto_retries"] = 0
+            return self.update(job_id, **fields)
 
     def delete(self, job_id: str) -> None:
         with self.lock, self.db:

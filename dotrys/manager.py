@@ -1,12 +1,15 @@
 """Bounded queue scheduler with cooperative cancellation and durable progress."""
 
 import os
+import re
 import signal
 import subprocess
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+import httpx
 
 from .config import Config
 from .collections import is_shortdrama
@@ -17,6 +20,28 @@ from .models import JobRequest
 from .security import safe_filename, validate_public_url
 from .store import RUNNING, Store, timestamp
 from . import thumbnails
+
+
+AUTO_RETRY_DELAYS = (2.0, 6.0)
+_RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+_RETRYABLE_MESSAGE = re.compile(
+    r"not a bot|sign in to confirm|login required|--cookies|"
+    r"cookies are no longer valid|been rotated in the browser|"
+    r"http error (?:408|429|5\d\d)|connection reset|connection refused|connection aborted|"
+    r"timed out|timeout|temporary failure|network is unreachable|"
+    r"remote end closed connection|unable to download webpage|"
+    r"service unavailable|bad gateway|gateway timeout|too many requests",
+    re.I,
+)
+
+
+def is_retryable_failure(error: BaseException) -> bool:
+    """Only transient network and YouTube bot-check failures get automatic retries."""
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code in _RETRYABLE_STATUS
+    if isinstance(error, (httpx.TransportError, ConnectionError, TimeoutError)):
+        return True
+    return bool(_RETRYABLE_MESSAGE.search(str(error)))
 
 
 def _kill_orphan(pid: int) -> None:
@@ -148,7 +173,14 @@ class Manager:
                         continue
                     if job["scheduled_at"] and datetime.fromisoformat(job["scheduled_at"]) > now:
                         continue
-                    job = self.store.update(job["id"], status="probing", error=None)
+                    retry_at = job.get("retry_at")
+                    if retry_at:
+                        try:
+                            if datetime.fromisoformat(retry_at) > now:
+                                continue
+                        except (TypeError, ValueError):
+                            pass
+                    job = self.store.update(job["id"], status="probing", error=None, retry_at=None)
                     job["rate_limit"] = job["rate_limit"] if job["rate_limit"] is not None else settings["rate_limit"]
                     stop = threading.Event()
                     thread = threading.Thread(target=self._run, args=(job, stop),
@@ -206,8 +238,22 @@ class Manager:
             pass
         except Exception as exc:
             with self.lock:
-                if not stop.is_set() and self.store.get(job_id)["status"] in RUNNING:
-                    self.store.update(job_id, status="failed", speed=0, eta=None, error=str(exc)[:2000])
+                current = self.store.get(job_id)
+                if not stop.is_set() and current["status"] in RUNNING:
+                    retries = int(current.get("auto_retries") or 0)
+                    if is_retryable_failure(exc) and retries < len(AUTO_RETRY_DELAYS):
+                        retry_at = (
+                            datetime.now(UTC) + timedelta(seconds=AUTO_RETRY_DELAYS[retries])
+                        ).isoformat()
+                        self.store.update(
+                            job_id, status="queued", auto_retries=retries + 1,
+                            retry_at=retry_at, speed=0, eta=None, error=None,
+                        )
+                    else:
+                        self.store.update(
+                            job_id, status="failed", auto_retries=retries, retry_at=None,
+                            speed=0, eta=None, error=str(exc)[:2000],
+                        )
         finally:
             with self.lock:
                 self.active.pop(job_id, None)

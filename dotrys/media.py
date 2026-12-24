@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from yt_dlp.extractor import gen_extractor_classes
 
@@ -34,7 +35,23 @@ def choose_engine(url: str, mode: str) -> str:
     ) else "file"
 
 
-def media_options(job: dict, folder: Path, config: Config) -> dict:
+# Structured fallback clients attempted only after a failed download retry.
+# They all support authenticated cookies and are tried in the listed order.
+YOUTUBE_FALLBACK_CLIENTS = (
+    ("web_safari", "mweb", "tv_samsung", "tv_downgraded", "web"),
+    ("tv", "web_embedded", "web_safari", "mweb", "tv_downgraded"),
+)
+
+
+def _is_youtube_url(url: str) -> bool:
+    try:
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    return host in {"youtube.com", "youtu.be"} or host.endswith((".youtube.com", ".youtu.be"))
+
+
+def media_options(job: dict, folder: Path, config: Config, attempt: int = 0) -> dict:
     ffmpeg = shutil.which("ffmpeg")
     quality = job.get("quality", "best")
     if quality == "audio" and not ffmpeg:
@@ -65,6 +82,7 @@ def media_options(job: dict, folder: Path, config: Config) -> dict:
         "concurrent_fragment_downloads": 4,
         "retries": 3,
         "fragment_retries": 3,
+        "extractor_retries": 3,
         "socket_timeout": 20,
         "continuedl": True,
         "overwrites": False,
@@ -95,8 +113,11 @@ def media_options(job: dict, folder: Path, config: Config) -> dict:
                                       "preferredquality": "192"}]
     if config.proxy:
         options["proxy"] = config.proxy
-    if config.effective_cookie_file:
-        options["cookiefile"] = str(config.effective_cookie_file)
+    if attempt > 0 and _is_youtube_url(str(job.get("url") or "")):
+        index = min(attempt, len(YOUTUBE_FALLBACK_CLIENTS)) - 1
+        options["extractor_args"] = {
+            "youtube": {"player_client": list(YOUTUBE_FALLBACK_CLIENTS[index])},
+        }
     return options
 
 
@@ -197,9 +218,13 @@ def run_worker(payload: dict, stop: threading.Event, progress: Callable[[dict], 
 
 
 def worker_payload(command: str, job: dict, folder: Path, config: Config) -> dict:
-    return {"command": command, "job": job, "folder": str(folder),
+    cookie_file = config.effective_cookie_file
+    attempt = job.get("auto_retries", 0)
+    if not isinstance(attempt, int) or attempt < 0:
+        attempt = 0
+    return {"command": command, "job": job, "folder": str(folder), "attempt": attempt,
             "config": {"data_dir": str(config.data_dir), "download_dir": str(config.download_dir),
-                       "proxy": config.proxy, "cookie_file": str(config.effective_cookie_file) if config.effective_cookie_file else None}}
+                       "proxy": config.proxy, "cookie_file": str(cookie_file) if cookie_file else None}}
 
 
 def probe(url: str, config: Config, mode: str = "auto", playlist: bool = False) -> dict:

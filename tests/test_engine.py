@@ -147,8 +147,150 @@ def test_failed_job_can_retry(http_source, engine):
     job = manager.submit(JobRequest(url=http_source["url"] + "/missing"))
     failed = wait_for(store, job["id"], {"failed"})
     assert "404" in failed["error"]
+    assert failed["auto_retries"] == 0
     manager.action(job["id"], "retry")
     assert wait_for(store, job["id"], {"failed"})["error"]
+
+
+def test_transient_direct_failure_retries_automatically(http_source, engine, monkeypatch):
+    manager, store, _config = engine
+    monkeypatch.setattr("dotrys.manager.AUTO_RETRY_DELAYS", (0.02, 0.02))
+    job = manager.submit(JobRequest(url=http_source["url"] + "/flaky"))
+    done = wait_for(store, job["id"], {"completed", "failed"}, timeout=20)
+    assert done["status"] == "completed", done["error"]
+    assert done["auto_retries"] == 1
+    assert http_source["counts"]["/flaky"] == 5
+    assert (manager.job_folder(job["id"]) / "flaky").read_bytes() == http_source["payload"]
+
+
+def test_automatic_retries_are_bounded(http_source, engine, monkeypatch):
+    import httpx
+
+    manager, store, _config = engine
+    calls = []
+
+    def failing(*_args, **_kwargs):
+        calls.append(1)
+        raise httpx.ConnectError("connection reset")
+
+    monkeypatch.setattr("dotrys.manager.download_direct", failing)
+    monkeypatch.setattr("dotrys.manager.AUTO_RETRY_DELAYS", (0.02, 0.02))
+    job = manager.submit(JobRequest(url=http_source["url"] + "/file"))
+    failed = wait_for(store, job["id"], {"failed"}, timeout=20)
+    assert len(calls) == 3
+    assert failed["auto_retries"] == 2
+    assert "connection reset" in failed["error"]
+
+
+def test_cancel_stops_auto_retry_before_next_attempt(http_source, engine, monkeypatch):
+    import httpx
+
+    manager, store, _config = engine
+    calls = []
+
+    def failing(*_args, **_kwargs):
+        calls.append(1)
+        raise httpx.ConnectError("connection reset")
+
+    monkeypatch.setattr("dotrys.manager.download_direct", failing)
+    monkeypatch.setattr("dotrys.manager.AUTO_RETRY_DELAYS", (0.3, 0.3))
+    job = manager.submit(JobRequest(url=http_source["url"] + "/file"))
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        current = store.get(job["id"])
+        if current["status"] == "queued" and current.get("retry_at"):
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError(f"Job never entered automatic retry: {store.get(job['id'])}")
+    manager.action(job["id"], "cancel")
+    time.sleep(0.45)
+    assert store.get(job["id"])["status"] == "cancelled"
+    assert len(calls) == 1
+
+
+def test_bot_check_retries_automatically_with_fallback_clients(tmp_path, monkeypatch):
+    config = Config(tmp_path / "data", tmp_path / "downloads", allow_private_network=True)
+    config.prepare()
+    store = Store(config.data_dir / "queue.db")
+    manager = Manager(store, config)
+    attempts = []
+
+    def fake_worker(payload, stop, progress, timeout=None, on_start=None):
+        attempts.append(payload)
+        if len(attempts) == 1:
+            raise ValueError(
+                "ERROR: [youtube] abcdefghijk: Sign in to confirm you’re not a bot. "
+                "Use --cookies-from-browser or --cookies for the authentication."
+            )
+        return {"title": "Recovered video"}
+
+    monkeypatch.setattr("dotrys.manager.run_worker", fake_worker)
+    monkeypatch.setattr("dotrys.manager.AUTO_RETRY_DELAYS", (0.02, 0.02))
+    manager.start()
+    try:
+        job = manager.submit(JobRequest(
+            url="https://www.youtube.com/watch?v=abcdefghijk", mode="media",
+        ))
+        done = wait_for(store, job["id"], {"completed", "failed"}, timeout=20)
+        assert done["status"] == "completed", done["error"]
+        assert done["auto_retries"] == 1
+        assert [payload.get("attempt") for payload in attempts] == [0, 1]
+        retry_job = attempts[1]["job"]
+        retry_options = media_options(
+            retry_job, config.download_dir, config, attempt=attempts[1]["attempt"],
+        )
+        clients = retry_options["extractor_args"]["youtube"]["player_client"]
+        assert clients and len(clients) <= 5
+    finally:
+        manager.close()
+        store.close()
+
+
+def test_retry_reads_fresh_saved_cookies_after_bot_check(http_source, tmp_path, monkeypatch):
+    if not http_source["video"].exists():
+        pytest.skip("FFmpeg is needed for media fixtures")
+    from dotrys import manager as manager_module
+
+    data = tmp_path / "data"
+    data.mkdir()
+    cookie = data / "cookies.txt"
+    cookie.write_text(
+        "# Netscape HTTP Cookie File\n127.0.0.1\tFALSE\t/\tFALSE\t0\tdotrys_stale\told\n"
+    )
+    config = Config(data, tmp_path / "downloads", allow_private_network=True)
+    config.prepare()
+    store = Store(data / "queue.db")
+    manager = Manager(store, config)
+    real_run_worker = manager_module.run_worker
+    calls = []
+
+    def fake_worker(payload, stop, progress, timeout=None, on_start=None):
+        calls.append(payload)
+        if len(calls) == 1:
+            cookie.write_text(
+                "# Netscape HTTP Cookie File\n127.0.0.1\tFALSE\t/\tFALSE\t0\tdotrys_fresh\tnew\n"
+            )
+            raise ValueError(
+                "ERROR: [youtube] abcdefghijk: Sign in to confirm you’re not a bot. "
+                "Use --cookies-from-browser or --cookies for the authentication."
+            )
+        return real_run_worker(payload, stop, progress, timeout, on_start)
+
+    monkeypatch.setattr("dotrys.manager.run_worker", fake_worker)
+    monkeypatch.setattr("dotrys.manager.AUTO_RETRY_DELAYS", (0.02, 0.02))
+    manager.start()
+    try:
+        job = manager.submit(JobRequest(url=http_source["url"] + "/watch", mode="media"))
+        done = wait_for(store, job["id"], {"completed", "failed"}, timeout=30)
+        assert done["status"] == "completed", done["error"]
+        assert len(calls) == 2
+        assert [payload.get("attempt") for payload in calls] == [0, 1]
+        headers = [value for path, value in http_source["requests"] if path == "/watch"]
+        assert any("dotrys_fresh=new" in header.get("Cookie", "") for header in headers)
+    finally:
+        manager.close()
+        store.close()
 
 
 def test_private_urls_rejected_without_optin(tmp_path, http_source):
@@ -231,6 +373,83 @@ def test_ui_saved_cookie_file_is_used_without_restart(http_source, tmp_path):
     probe(http_source["url"] + "/watch", config, mode="media")
     assert any("dotrys_saved=yes" in headers.get("Cookie", "")
                for _, headers in http_source["requests"])
+
+
+def test_media_options_do_not_hand_ytdlp_a_writable_cookie_path(tmp_path):
+    cookie = tmp_path / "cookies.txt"
+    cookie.write_text("# Netscape HTTP Cookie File\n.example.com\tTRUE\t/\tFALSE\t0\tname\tvalue\n")
+    config = Config(tmp_path / "data", tmp_path / "downloads", cookie_file=cookie)
+    job = JobRequest(url="https://www.youtube.com/watch?v=abcdefghijk", mode="media").model_dump()
+    options = media_options(job, tmp_path, config)
+    assert "cookiefile" not in options
+
+
+def test_missing_cookie_file_does_not_crash_probe(http_source, tmp_path):
+    config = Config(
+        tmp_path / "data", tmp_path / "downloads", allow_private_network=True,
+        cookie_file=tmp_path / "missing-cookies.txt",
+    )
+    info = probe(http_source["url"] + "/watch", config, mode="media")
+    assert info["engine"] == "media"
+    assert "fixture" in info["title"].lower()
+
+
+def test_media_retry_options_use_bounded_youtube_fallback_clients(tmp_path):
+    config = Config(tmp_path / "data", tmp_path / "downloads")
+    job = JobRequest(url="https://www.youtube.com/watch?v=abcdefghijk", mode="media").model_dump()
+    initial = media_options(job, tmp_path, config)
+    assert initial["extractor_retries"] == 3
+    assert "extractor_args" not in initial
+    first = media_options(job, tmp_path, config, attempt=1)
+    second = media_options(job, tmp_path, config, attempt=2)
+    clamped = media_options(job, tmp_path, config, attempt=99)
+    for options in (first, second):
+        clients = options["extractor_args"]["youtube"]["player_client"]
+        assert clients and len(clients) <= 5
+        assert len(set(clients)) == len(clients)
+        assert all(client and not client.startswith("-") for client in clients)
+    assert first["extractor_args"] != second["extractor_args"]
+    assert clamped["extractor_args"] == second["extractor_args"]
+    generic = media_options({**job, "url": "https://example.com/watch"}, tmp_path, config, attempt=1)
+    assert "extractor_args" not in generic
+
+
+def test_rotated_cookie_warning_adds_worker_guidance():
+    from dotrys.media_worker import QuietLogger, error_message
+
+    logger = QuietLogger()
+    logger.warning(
+        "The provided YouTube account cookies are no longer valid. "
+        "They have likely been rotated in the browser as a security measure."
+    )
+    message = error_message(
+        ValueError("ERROR: [youtube] abcdefghijk: Sign in to confirm you're not a bot. "
+                   "Use --cookies-from-browser or --cookies for the authentication."),
+        logger,
+    )
+    assert "fresh cookies.txt export" in message
+
+
+def test_retryable_failure_classification():
+    import httpx
+    from dotrys.manager import is_retryable_failure
+
+    request = httpx.Request("GET", "https://example.com/file")
+    assert is_retryable_failure(ValueError(
+        "ERROR: [youtube] abcdefghijk: Sign in to confirm you’re not a bot. "
+        "Use --cookies-from-browser or --cookies for the authentication."
+    ))
+    assert is_retryable_failure(httpx.ConnectError("connection reset"))
+    assert is_retryable_failure(httpx.HTTPStatusError(
+        "503", request=request, response=httpx.Response(503, request=request),
+    ))
+    assert not is_retryable_failure(httpx.HTTPStatusError(
+        "404", request=request, response=httpx.Response(404, request=request),
+    ))
+    assert not is_retryable_failure(ValueError("ERROR: Unsupported URL: https://example.com/foo"))
+    assert not is_retryable_failure(ValueError("ERROR: [youtube] abcdefghijk: Video unavailable"))
+    assert not is_retryable_failure(ValueError("ERROR: Requested format is not available"))
+    assert not is_retryable_failure(OSError("No space left on device"))
 
 
 def test_playlist_requires_opt_in(http_source, engine):

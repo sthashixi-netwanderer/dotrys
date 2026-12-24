@@ -74,6 +74,11 @@ def http_source(tmp_path):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            if path == "/unavailable" or (path == "/flaky" and counts[path] <= 4):
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if path == "/hang":
                 time.sleep(3)
             data = PAYLOAD
