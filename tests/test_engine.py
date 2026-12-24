@@ -160,7 +160,12 @@ def test_transient_direct_failure_retries_automatically(http_source, engine, mon
     assert done["status"] == "completed", done["error"]
     assert done["auto_retries"] == 1
     assert http_source["counts"]["/flaky"] == 5
-    assert (manager.job_folder(job["id"]) / "flaky").read_bytes() == http_source["payload"]
+    deadline = time.monotonic() + 5
+    folder = manager.job_folder(job["id"])
+    while folder.name == job["id"] and time.monotonic() < deadline:
+        time.sleep(0.03)
+        folder = manager.job_folder(job["id"])
+    assert (folder / "flaky").read_bytes() == http_source["payload"]
 
 
 def test_automatic_retries_are_bounded(http_source, engine, monkeypatch):
