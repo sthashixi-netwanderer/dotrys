@@ -62,8 +62,19 @@ jobs:
 
       - name: Build standalone Python engine
         shell: bash
+        env:
+          UV_HTTP_TIMEOUT: "180"
         run: |
-          uv sync --locked --extra build
+          for attempt in 1 2 3; do
+            if uv sync --locked --extra build; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "uv sync failed (attempt $attempt); retrying..." >&2
+            sleep $((attempt * 10))
+          done
           uv run pyinstaller --noconfirm --clean \
             --distpath build/backend \
             --workpath build/pyinstaller \
